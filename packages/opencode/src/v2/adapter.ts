@@ -6,6 +6,7 @@ import {
   checkHandshakeOrigin,
   hasBalanceRule,
   hasBillingAccessor,
+  hasVaultRoutingAccessor,
   isBalanceFailure,
   isLocalLimitRefusal,
   type LimitObservation,
@@ -47,6 +48,15 @@ import {
   servingError,
   vaultOffText,
 } from './messages.ts'
+
+// Capacity waits have no deadline or OpenCode 2 hook signal; cap each choice, and let the host cap retries.
+const routingCapacityWaitMs = 10 * 60 * 1000
+
+function startRoutingWaitTimer(ms: number, expire: () => void): () => void {
+  const timer = setTimeout(expire, ms)
+  timer.unref()
+  return () => clearTimeout(timer)
+}
 
 /**
  * The attempt's own value. On HTTP, `accountHeaders` cannot read the vault
@@ -259,6 +269,7 @@ export interface VaultAdapterOptions {
   rateLimitMarks: Map<string, number>
   limits?: () => Promise<AccountLimits | undefined>
   now?: () => number
+  routingWaitTimer?: typeof startRoutingWaitTimer
   /** Errors of the 401 report, which never reach the host. */
   onError?: (error: unknown) => void
   onRefusal?: (code: 'placement-refused' | 'origin-refused') => void
@@ -426,6 +437,16 @@ export function createVaultAdapter(
       const selected =
         available.find((row) => row.ready) ??
         (input.phase === 'request' ? available[0] : undefined)
+      const routingWait = hasVaultRoutingAccessor()
+        ? new AbortController()
+        : undefined
+      const cancelRoutingWait = routingWait
+        ? (options.routingWaitTimer ?? startRoutingWaitTimer)(
+            routingCapacityWaitMs,
+            () =>
+              routingWait.abort(new ClaustrumAuthError('routing-no-answer')),
+          )
+        : undefined
       try {
         const excluded = new Set(input.excluded ?? [])
         if (input.rerouteFrom) excluded.add(input.rerouteFrom.accountId)
@@ -436,6 +457,7 @@ export function createVaultAdapter(
           input.sessionID,
           excluded,
           selected?.account.accountId,
+          routingWait?.signal,
         )
         if (routed) {
           routingChoices.set(socketKey(input.sessionID, input.kind), routed)
@@ -447,6 +469,8 @@ export function createVaultAdapter(
         }
       } catch (error) {
         throw refuse(error)
+      } finally {
+        cancelRoutingWait?.()
       }
       const decision = decideAfterLimit(
         {

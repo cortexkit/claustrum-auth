@@ -94,6 +94,7 @@ interface Registered {
 export interface FakeHost {
   ctx: Parameters<typeof setupServer>[0]
   hooks: Map<string, Registered[]>
+  eventSubscriptions: (readonly string[] | undefined)[]
   commands: Map<
     string,
     {
@@ -124,6 +125,7 @@ export function fakeHost(
   catalog: readonly { id: string; integrationID?: string }[],
 ): FakeHost {
   const hooks = new Map<string, Registered[]>()
+  const eventSubscriptions: FakeHost['eventSubscriptions'] = []
   const commands: FakeHost['commands'] = new Map()
   const synthetic: FakeHost['synthetic'] = []
   const selected: FakeHost['selected'] = new Map()
@@ -165,15 +167,18 @@ export function fakeHost(
       },
     },
     event: {
-      subscribe: () => ({
-        async *[Symbol.asyncIterator]() {
-          await new Promise<void>((resolve) =>
-            abort.signal.addEventListener('abort', () => resolve(), {
-              once: true,
-            }),
-          )
-        },
-      }),
+      subscribe: (options?: { types?: readonly string[] }) => {
+        eventSubscriptions.push(options?.types)
+        return {
+          async *[Symbol.asyncIterator]() {
+            await new Promise<void>((resolve) =>
+              abort.signal.addEventListener('abort', () => resolve(), {
+                once: true,
+              }),
+            )
+          },
+        }
+      },
     },
     integration: {
       connection: {
@@ -244,6 +249,7 @@ export function fakeHost(
   return {
     ctx,
     hooks,
+    eventSubscriptions,
     methods,
     commands,
     synthetic,

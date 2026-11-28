@@ -64,7 +64,7 @@ test('routing OC1 uses stamped session and routing key, strips private header, f
           view_digest: expect.stringMatching(/^[0-9a-f]{64}$/),
         },
       },
-      options: { deadlineMs: 1500 },
+      options: { deadlineMs: 1500, signal: expect.any(AbortSignal) },
     },
   ])
   await expect(

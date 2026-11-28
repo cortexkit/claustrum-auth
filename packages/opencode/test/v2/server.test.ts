@@ -505,6 +505,21 @@ test('registers the login method and a gated installation for every supported pr
   )
 })
 
+test('installer subscribes only to OpenCode 2 session deletion and terminal execution events', async () => {
+  const { host } = await startServer({
+    catalog: [{ id: 'fixture-a' }],
+    table: [table[0]],
+  })
+  expect(host.eventSubscriptions).toEqual([
+    [
+      'session.deleted',
+      'session.execution.succeeded',
+      'session.execution.failed',
+      'session.execution.interrupted',
+    ],
+  ])
+})
+
 test('activation refuses with a fixed message when vault mode is off or the provider has no row', async () => {
   const { host, vault } = await startServer({
     rows: [row('b1', { providerIds: ['fixture-b'] })],

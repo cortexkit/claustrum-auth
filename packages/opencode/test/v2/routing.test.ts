@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, mock, test } from 'bun:test'
 import { placeholderSecret } from '@cortexkit/common-auth/opencode2'
 import { harness, row } from '../../../core/test/fakes.ts'
 import {
@@ -6,7 +6,10 @@ import {
   routing,
 } from '../../../core/test/routing-fixtures.ts'
 import { fixtureEntries } from '../../../core/test-entry.ts'
-import { createVaultAdapter } from '../../src/v2/adapter.ts'
+import {
+  createVaultAdapter,
+  type VaultAdapterOptions,
+} from '../../src/v2/adapter.ts'
 
 const scope = {
   sessionID: 'session',
@@ -68,7 +71,11 @@ test('routing OC2 OAuth-only and mixed pools preserve subscription choice until 
     }
   }
 })
-async function world(service = 'fixture-a', subscription = false) {
+async function world(
+  service = 'fixture-a',
+  subscription = false,
+  routingWaitTimer?: VaultAdapterOptions['routingWaitTimer'],
+) {
   const h = await harness(
     subscription
       ? [
@@ -89,6 +96,7 @@ async function world(service = 'fixture-a', subscription = false) {
     provider: 'fixture-a',
     consumer: async () => h.consumer,
     rateLimitMarks: new Map(),
+    routingWaitTimer,
   })
   const send = async (input = { ...scope, phase: 'request' as const }) => {
     const choice = await adapter.chooseAccount(input)
@@ -131,6 +139,30 @@ async function world(service = 'fixture-a', subscription = false) {
   return { h, adapter, send }
 }
 
+function routingClock() {
+  let now = 0
+  let deadline = Infinity
+  let expire: (() => void) | undefined
+  const cancel = mock(() => {
+    expire = undefined
+  })
+  return {
+    cancel,
+    schedule(ms: number, callback: () => void) {
+      deadline = now + ms
+      expire = callback
+      return cancel
+    },
+    advance(ms: number) {
+      now += ms
+      if (now < deadline) return
+      const callback = expire
+      expire = undefined
+      callback?.()
+    },
+  }
+}
+
 test('routing OC2 selection serves routing key for primary titles and compaction; absent accessor preserves roster', async () => {
   const { send, adapter, h } = await world()
   const first = await send()
@@ -149,7 +181,8 @@ test('routing OC2 selection serves routing key for primary titles and compaction
 })
 
 test('routing OC2 waits for capacity and re-asks for the same attempt', async () => {
-  const { send, h } = await world()
+  const clock = routingClock()
+  const { send, h } = await world('fixture-a', false, clock.schedule)
   const { calls, timing } = capacityRouting('b')
   const { sent } = await send()
   expect(sent?.headers.get('authorization')).toBe('Bearer secret-b-1')
@@ -159,6 +192,58 @@ test('routing OC2 waits for capacity and re-asks for the same attempt', async ()
     calls[0]?.request.request_id,
   ])
   expect(timing.askedAgainAtMs).toBeGreaterThanOrEqual(timing.resetsAtMs)
+  expect(clock.cancel).toHaveBeenCalledTimes(1)
+})
+
+test('routing OC2 refuses without sending when the capacity wait cap expires after silence', async () => {
+  const clock = routingClock()
+  const { send, h } = await world('fixture-a', false, clock.schedule)
+  const silent = Promise.withResolvers<void>()
+  const { calls } = routing(async (call) => {
+    if (call === 1)
+      return {
+        refused: { code: 'concurrency_full', resets_at_ms: Date.now() + 1 },
+      }
+    silent.resolve()
+    return undefined
+  })
+  let settled = false
+  const result = send().then(
+    () => {
+      settled = true
+      return undefined
+    },
+    (error: unknown) => {
+      settled = true
+      return error
+    },
+  )
+  await silent.promise
+  await Bun.sleep(0)
+  clock.advance(599_999)
+  expect(settled).toBe(false)
+  expect(calls[1]?.options).toHaveProperty('signal.aborted', false)
+  clock.advance(1)
+  expect(calls[1]?.options).toHaveProperty('signal.aborted', true)
+  expect(await result).toMatchObject({
+    code: 'routing-no-answer',
+    message:
+      'Thalamus routing did not answer, so this API key request was not sent.',
+  })
+  expect(calls).toHaveLength(2)
+  expect(h.reads).toEqual([])
+  expect(clock.cancel).toHaveBeenCalledTimes(1)
+})
+
+test('routing OC2 clears the capacity wait timer after a fast answer', async () => {
+  const clock = routingClock()
+  const { send } = await world('fixture-a', false, clock.schedule)
+  const { calls } = routing(async () => ({ account_id: 'b' }))
+  const { sent } = await send()
+  expect(sent?.headers.get('authorization')).toBe('Bearer secret-b-1')
+  expect(clock.cancel).toHaveBeenCalledTimes(1)
+  clock.advance(600_000)
+  expect(calls[0]?.options).toHaveProperty('signal.aborted', false)
 })
 
 test('routing OC2 refusal and no answer authorize and send nothing', async () => {
