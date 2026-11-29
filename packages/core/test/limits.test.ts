@@ -318,6 +318,41 @@ for (const [value, expected] of [
   })
 }
 
+test('zone-less asctime Retry-After dates are read as UTC', async () => {
+  const previous = process.env.TZ
+  process.env.TZ = 'Europe/Helsinki'
+  try {
+    const delays: (number | undefined)[] = []
+    for (const value of [
+      'Thu, 01 Jan 1970 00:00:18 GMT',
+      'Thursday, 01-Jan-70 00:00:18 GMT',
+      'Thu Jan  1 00:00:18 1970',
+    ]) {
+      const reply = new Response('limited', {
+        status: 429,
+        headers: { 'retry-after': value },
+      })
+      const parsed = await limitFromReply({
+        account,
+        service: 'fixture-a',
+        status: reply.status,
+        headers: reply.headers,
+        body: () => reply.clone().text(),
+        now: 1000,
+      })
+      if (!parsed) throw new Error(`Expected a rate-limit signal for ${value}`)
+      delays.push(parsed.retryAfterMs)
+      expect(limitMarkUntil(parsed, 'opencode1', 1000)).toBe(18000)
+    }
+    // All three RFC 9110 date forms name the same instant, so the derived
+    // delay must agree even though only the asctime form lacks a zone.
+    expect(delays).toEqual([17000, 17000, 17000])
+  } finally {
+    if (previous === undefined) delete process.env.TZ
+    else process.env.TZ = previous
+  }
+})
+
 test('CL-5 generic reset headers do not extend a status-only mark', async () => {
   const parsed = await limitFromReply({
     account,

@@ -57,7 +57,14 @@ export async function limitFromReply(input: ReplyFacts) {
     else {
       // Preserve the provider parser's existing Date.parse acceptance rather
       // than narrowing it to the generic classifier's HTTP-date grammar.
-      const date = Date.parse(raw)
+      // RFC 9110 dates are always GMT, but the zone-less asctime form
+      // ("Thu Jan  1 00:00:18 1970") carries no zone and Date.parse reads
+      // it in the machine's local zone. Read only that form as UTC; the
+      // RFC 1123 and RFC 850 forms already carry GMT.
+      const text = raw.trim()
+      const asctime =
+        /^[A-Za-z]{3} [A-Za-z]{3} {1,2}\d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/
+      const date = Date.parse(asctime.test(text) ? `${text} GMT` : raw)
       if (Number.isFinite(date) && date > input.now)
         retryAfterMs = date - input.now
     }
