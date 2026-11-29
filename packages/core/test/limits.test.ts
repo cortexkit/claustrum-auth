@@ -274,12 +274,16 @@ test('a cold-start top-up probe clears expired balance evidence before a delayed
   expect((await fetch('https://fixture.invalid', { headers })).status).toBe(200)
   const fresh = await h.limits('fixture-a')
   await fresh.beforeDispatch(route)
-  fresh.mark(delayed, {
-    scope: { kind: 'pool' },
-    mergeLaw: 'overwrite',
-    cause: 'payment-balance',
-    until: 7201000,
-  })
+  fresh.mark(
+    delayed,
+    {
+      scope: { kind: 'pool' },
+      mergeLaw: 'overwrite',
+      cause: 'payment-balance',
+      until: 7201000,
+    },
+    delayed.observedAt,
+  )
   await fresh.flush()
   expect((await fresh.marks()).has(route)).toBe(false)
 })
@@ -412,7 +416,8 @@ test('shared vault marks survive the last registry owner and a recreated fetch',
 })
 
 test('a successful expired-mark probe fences delayed pre-clear marks', async () => {
-  const h = await harness()
+  let time = 1000
+  const h = await harness([row('a')], 'opencode1', () => time)
   const limits = await h.limits('fixture-a')
   const route = h.consumer.routingRows()[0].id
   const stale = limits.observe(route)
@@ -420,29 +425,97 @@ test('a successful expired-mark probe fences delayed pre-clear marks', async () 
     scope: { kind: 'pool' },
     mergeLaw: 'overwrite',
     cause: 'rate-limit',
-    until: Date.now() - 1,
+    until: 2000,
   })
   await limits.flush()
+  time = 2000
   const fetch = createFetch({
     entry: fixtureEntries[0],
     placeholder,
     consumer: h.consumer,
+    now: () => time,
     limits: async () => limits,
     fetch: async () => new Response('recovered'),
   })
   expect((await fetch('https://fixture.invalid', { headers })).status).toBe(200)
   expect(await limits.beforeDispatch(route)).toBe(true)
-  limits.mark(stale, {
-    scope: { kind: 'pool' },
-    mergeLaw: 'overwrite',
-    cause: 'rate-limit',
-    until: Date.now() + 240000,
-  })
+  limits.mark(
+    stale,
+    {
+      scope: { kind: 'pool' },
+      mergeLaw: 'overwrite',
+      cause: 'rate-limit',
+      until: time + 240000,
+    },
+    stale.observedAt,
+  )
   await limits.flush()
   expect((await limits.marks()).has(route)).toBe(false)
   expect(
     (await readVaultRoster(h.hub.rosterPath('fixture-a')))?.limits,
   ).toMatchObject({ tombstones: [expect.any(Object)] })
+})
+
+test('a late 429 only puts the account on hold if its attempt was sent after the recovery probe', async () => {
+  let time = 1000
+  const h = await harness([row('a')], 'opencode1', () => time)
+  const limits = await h.limits('fixture-a')
+  const route = h.consumer.routingRows()[0].id
+  const sent = Promise.withResolvers<void>()
+  const lateReply = Promise.withResolvers<Response>()
+  const limited = (seconds: string) =>
+    new Response('limited', {
+      status: 429,
+      headers: { 'retry-after': seconds },
+    })
+  let sends = 0
+  const fetch = createFetch({
+    entry: fixtureEntries[0],
+    placeholder,
+    consumer: h.consumer,
+    now: () => time,
+    limits: async () => limits,
+    fetch: async () => {
+      switch (++sends) {
+        case 1:
+          return limited('1')
+        case 2:
+          sent.resolve()
+          return lateReply.promise
+        case 3:
+          return new Response('recovered')
+        case 4:
+          return limited('120')
+        default:
+          throw new Error('Unexpected provider send')
+      }
+    },
+  })
+  const request = () => fetch('https://fixture.invalid', { headers })
+  expect((await request()).status).toBe(429)
+  await limits.flush()
+  expect((await limits.marks()).get(route)).toBe(2000)
+
+  time = 2000
+  const delayed = request()
+  await sent.promise
+  try {
+    time = 2100
+    expect((await request()).status).toBe(200)
+    expect(await limits.beforeDispatch(route)).toBe(true)
+  } finally {
+    time = 2200
+    lateReply.resolve(limited('120'))
+    expect((await delayed).status).toBe(429)
+  }
+  await limits.flush()
+  expect((await limits.marks()).has(route)).toBe(false)
+
+  time = 2300
+  expect((await request()).status).toBe(429)
+  await limits.flush()
+  expect((await limits.marks()).get(route)).toBe(122300)
+  expect(sends).toBe(4)
 })
 
 test('failover does not await timed mark publication', async () => {

@@ -275,6 +275,7 @@ export function createFetch(options: FetchOptions): CoreFetch {
         let method = template.method
         let bytes = body
         let response: Response
+        let sentAt: number | undefined
         let redirects = 0
         for (;;) {
           signal.throwIfAborted()
@@ -304,6 +305,7 @@ export function createFetch(options: FetchOptions): CoreFetch {
             })
             let billing: BillingAttempt | undefined
             try {
+              sentAt = now()
               const reply = await options.fetch(outbound)
               if (
                 options.billing &&
@@ -407,9 +409,10 @@ export function createFetch(options: FetchOptions): CoreFetch {
           now: now(),
         })
         if (mark) {
-          if (limits && observation)
-            limits.mark(observation, mark, parsed?.observedAt)
-          else {
+          if (limits && observation) {
+            // A reply that arrives after recovery can still describe a pre-clear send.
+            if (sentAt !== undefined) limits.mark(observation, mark, sentAt)
+          } else {
             rateLimitMarks.set(route, mark.until)
             localMarks.set(route, mark)
           }

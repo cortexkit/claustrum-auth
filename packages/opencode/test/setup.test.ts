@@ -5,6 +5,7 @@ import {
   chmod,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   rm,
   stat,
@@ -154,7 +155,15 @@ test.each([false, true])(
       'vault',
     )
     expect(existsSync(path.join(stateDir, 'config-dir.json'))).toBe(false)
-    expect(existsSync(path.join(root, 'state'))).toBe(false)
+    if (enrollOnly) {
+      expect(existsSync(h.env.XDG_STATE_HOME)).toBe(false)
+    } else {
+      // Registration takes a shared setup lock without binding plugin state here.
+      expect(await readdir(h.env.XDG_STATE_HOME)).toEqual(['cortexkit'])
+      expect(
+        await readdir(path.join(h.env.XDG_STATE_HOME, 'cortexkit')),
+      ).toEqual(['setup-locks'])
+    }
     expect(existsSync(path.join(root, 'pi', 'claustrum-auth'))).toBe(false)
   },
 )

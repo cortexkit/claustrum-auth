@@ -71,6 +71,7 @@ function startRoutingWaitTimer(ms: number, expire: () => void): () => void {
 export interface VaultAttempt {
   limits?: AccountLimits
   observation?: LimitObservation
+  sentAt?: number
   limit?: SharedLimitSignal
   localRefusal?: 'leave' | 'veto'
   receipt?: ClaustrumScopedAttempt
@@ -356,6 +357,15 @@ export function createVaultAdapter(
         return verdict
       }
     : undefined
+  const rewriteWebSocketFrame: Adapter['rewriteWebSocketFrame'] = ({
+    attempt,
+  }) => {
+    const data = attempt?.data
+    // A reused socket's handshake can predate the model request. Stop moving
+    // the evidence time once a limit reply has already been observed.
+    if (data && !data.limit) data.sentAt = now()
+    return undefined
+  }
   // With vault mode turned off, the hub empties every roster at its next
   // authority read, so "no account" would wrongly tell the user to grant one.
   // Only this refusal path asks for the mode; a served request never does.
@@ -607,6 +617,7 @@ export function createVaultAdapter(
         options.onRefusal?.('origin-refused')
         throw handshakeRefusal(options.entry, options.provider)
       }
+      if (data) data.sentAt = now()
       return undefined
     },
     async rewriteRequest({ request, accountId, attempt }) {
@@ -666,7 +677,9 @@ export function createVaultAdapter(
           )
       }
       try {
-        return await rebuild(request, served.url, served.headers)
+        const outgoing = await rebuild(request, served.url, served.headers)
+        if (holder) holder.sentAt = now()
+        return outgoing
       } catch (error) {
         throw redactError(error, [served.receipt.accessToken])
       }
@@ -722,7 +735,7 @@ export function createVaultAdapter(
     },
     // Frames of an owned socket; HTTP streams keep the installer's default
     // (nothing read from their events), as before WebSocket was served.
-    ...(inspectEvent ? { inspectEvent } : {}),
+    ...(inspectEvent ? { inspectEvent, rewriteWebSocketFrame } : {}),
     async onAttemptEnd(attempt, outcome) {
       const data = attempt.data
       if (attempt.transport === 'ws' || outcome.status === undefined)
@@ -736,9 +749,10 @@ export function createVaultAdapter(
         now: now(),
       })
       if (mark) {
-        if (data?.limits && data.observation)
-          data.limits.mark(data.observation, mark, parsed?.observedAt)
-        else {
+        if (data?.limits && data.observation) {
+          if (data.sentAt !== undefined)
+            data.limits.mark(data.observation, mark, data.sentAt)
+        } else {
           options.rateLimitMarks.set(attempt.accountId, mark.until)
           localCauses.set(attempt.accountId, mark)
         }

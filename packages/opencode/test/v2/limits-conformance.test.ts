@@ -169,6 +169,70 @@ async function limited(
   return sent
 }
 
+test.each(['http', 'ws'] as const)(
+  'OpenCode 2 %s fences late limits by send time, not reply time',
+  async (transport) => {
+    const w = await world({ count: 1 })
+    await limited(w, 429, '1')
+    const limits = await w.limits()
+    await limits.flush()
+    expect(await w.blockers()).toMatchObject([{ until: 2000 }])
+
+    const sendFrame = async (s: ReturnType<typeof scope>) => {
+      const frame = '{"type":"response.create","response":{"input":[]}}'
+      const draft = await trigger(w.host, 'experimental.ws.send', {
+        ...s,
+        frame,
+      })
+      expect(draft.frame).toBe(frame)
+    }
+    w.setTime(2000)
+    const prepare = async () => {
+      if (transport === 'http') {
+        const sent = await w.http()
+        return {
+          answer: async () => {
+            await w.answer(sent, reply())
+            await w.retry(sent.s)
+          },
+        }
+      }
+      const s = scope(provider)
+      await w.ws(s)
+      return {
+        send: () => sendFrame(s),
+        answer: async () => {
+          await w.frame(s, rateFrame)
+          await w.retry(s)
+        },
+      }
+    }
+    const before = await prepare()
+    // The second socket is already open before recovery, but sends later.
+    const oldSocket = transport === 'ws' ? await prepare() : undefined
+    await before.send?.()
+    await oldSocket?.send?.()
+
+    w.setTime(2100)
+    const probe = await w.http()
+    await w.answer(probe, new Response(null))
+    expect(await limits.beforeDispatch(w.selected[0])).toBe(true)
+
+    w.setTime(2200)
+    await before.answer()
+    await limits.flush()
+    expect(await w.blockers()).toEqual([])
+
+    w.setTime(2300)
+    const after = oldSocket ?? (await prepare())
+    await after.send?.()
+    w.setTime(2400)
+    await after.answer()
+    await limits.flush()
+    expect(await w.blockers()).toMatchObject([{ until: 62400 }])
+  },
+)
+
 vector(
   3,
   'HTTP-date hint uses classifier delay at the later mark-event clock',
