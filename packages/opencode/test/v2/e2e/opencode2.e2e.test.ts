@@ -41,6 +41,7 @@ import {
 import { type FakeVault, startFakeVault, type VaultRow } from './fake-vault.ts'
 import {
   executable,
+  fetchWithServiceStartingRetry,
   freePort,
   type HostProcess,
   isolatedEnv,
@@ -271,18 +272,23 @@ class Scenario {
   }
 
   async api(method: string, route: string, body?: unknown) {
-    const response = await fetch(`${this.serverURL}${route}`, {
-      method,
-      headers: {
-        authorization: `Basic ${btoa(`opencode:${PASSWORD}`)}`,
-        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+    // The first call after `start()` can land while the host's database
+    // schema bootstrap is still running, which answers every route with the
+    // bootstrap status. Only that answer is retried, until the deadline;
+    // anything else, including another 503, fails at once below.
+    const { status, text } = await fetchWithServiceStartingRetry(
+      `${this.serverURL}${route}`,
+      {
+        method,
+        headers: {
+          authorization: `Basic ${btoa(`opencode:${PASSWORD}`)}`,
+          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(10_000),
-    })
-    const text = await response.text()
-    if (!response.ok)
-      throw new Error(`${method} ${route}: ${response.status} ${text}`)
+    )
+    if (status < 200 || status >= 300)
+      throw new Error(`${method} ${route}: ${status} ${text}`)
     return text ? (JSON.parse(text) as unknown) : undefined
   }
 

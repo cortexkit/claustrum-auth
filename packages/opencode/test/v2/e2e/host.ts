@@ -172,6 +172,69 @@ export function freePort(): Promise<number> {
 }
 
 /**
+ * How long an API call keeps retrying the host's "still starting" answer
+ * before failing with the last response. OpenCode 2 accepts connections
+ * before its database schema bootstrap finishes, and calls made in that
+ * window get `503 {"code":"service_starting"}`. The `start()` probe only
+ * waits for HTTP, so each API call retries that one answer until the host
+ * really serves.
+ */
+export const SERVICE_STARTING_RETRY_MS = 15_000
+
+/** Pause between "still starting" retries, short enough to notice readiness. */
+export const SERVICE_STARTING_RETRY_INTERVAL_MS = 200
+
+/**
+ * Whether this response is the host's bootstrap answer, the only one the
+ * harness retries. Any other status, including a 503 carrying another code,
+ * is returned to the caller at once.
+ */
+export function isServiceStarting(status: number, bodyText: string): boolean {
+  if (status !== 503) return false
+  try {
+    const parsed = JSON.parse(bodyText) as {
+      code?: unknown
+      error?: { code?: unknown }
+    }
+    return (
+      parsed?.code === 'service_starting' ||
+      parsed?.error?.code === 'service_starting'
+    )
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Fetches once, retrying only the host's bootstrap answer until the
+ * deadline, then returns the last response for the caller to report.
+ * Each attempt carries its own timeout, so one hanging request aborts
+ * instead of hanging the whole call, and the time left still retries.
+ */
+export async function fetchWithServiceStartingRetry(
+  url: string,
+  init: Omit<RequestInit, 'signal'> & { timeoutMs?: number },
+  options: { deadlineMs?: number; intervalMs?: number } = {},
+): Promise<{ status: number; text: string }> {
+  const deadlineMs = options.deadlineMs ?? SERVICE_STARTING_RETRY_MS
+  const intervalMs = options.intervalMs ?? SERVICE_STARTING_RETRY_INTERVAL_MS
+  const { timeoutMs = 10_000, ...requestInit } = init
+  const deadline = Date.now() + deadlineMs
+  let last = { status: 0, text: '' }
+  for (;;) {
+    const response = await fetch(url, {
+      ...requestInit,
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    const text = await response.text()
+    last = { status: response.status, text }
+    if (!isServiceStarting(response.status, text)) return last
+    if (Date.now() >= deadline) return last
+    await Bun.sleep(intervalMs)
+  }
+}
+
+/**
  * An environment whose every home, config, data, state, cache and temp root
  * is inside `root`, on every OS: `HOME` for macOS and Linux, `USERPROFILE`,
  * `APPDATA` and `LOCALAPPDATA` for Windows. Anything that is not loopback goes
