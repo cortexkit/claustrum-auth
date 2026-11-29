@@ -7,7 +7,13 @@ import {
   orderedRoutes,
   servingCallbacks,
 } from '../test-entry.ts'
-import { bearer, harness, placeholder, row } from './fakes.ts'
+import {
+  bearer,
+  harness,
+  placeholder,
+  row,
+  withProviderHarness,
+} from './fakes.ts'
 
 const balanceEntry = { ...fixtureEntries[0], service: 'deepseek' }
 
@@ -590,87 +596,150 @@ test('owned empty and inactive providers refuse locally but remain registered', 
   expect(h.reads).toEqual([])
 })
 
-test('body representations are buffered once and replayed with content type intact', async () => {
-  const form = new FormData()
-  form.set('key', 'payload')
-  for (const body of [
-    'payload',
-    new TextEncoder().encode('payload').buffer,
-    new Blob(['payload']),
-    new URLSearchParams({ key: 'payload' }),
-    form,
-  ]) {
-    const h = await harness([row('a'), row('b')])
-    const bodies: string[] = []
-    const types: (string | null)[] = []
+function withFailoverFixture(run: Parameters<typeof withProviderHarness>[3]) {
+  return withProviderHarness(
+    [row('a'), row('b')],
+    'opencode1',
+    fixtureEntries[0],
+    run,
+  )
+}
+
+test('failover fixture teardown aborts and drains a suspended fetch', async () => {
+  const started = Promise.withResolvers<() => Promise<void>>()
+  const release = Promise.withResolvers<void>()
+  let fetchError: unknown
+  const work = withFailoverFixture(async (h, signal) => {
     const fetch = createFetch({
       entry: fixtureEntries[0],
       placeholder,
       consumer: h.consumer,
-      fetch: async (input) => {
-        const request = input as Request
-        bodies.push(await request.text())
-        types.push(request.headers.get('content-type'))
-        return new Response('result', {
-          status: bodies.length === 1 ? 429 : 200,
-        })
+      effectiveCredential: async () => {
+        started.resolve(h.close)
+        await release.promise
+        return false
+      },
+      fetch: async () => {
+        throw new Error('must not send during teardown')
       },
     })
-    const request = new Request('https://fixture.invalid', {
-      method: 'POST',
-      body,
-      headers: bearer,
-    })
-    await fetch(request)
-    expect(bodies).toHaveLength(2)
-    expect(bodies[0]).toContain('payload')
-    expect(bodies[1]).toBe(bodies[0])
-    expect(types[1]).toBe(types[0])
-  }
+    try {
+      await fetch('https://fixture.invalid', { headers: bearer, signal })
+    } catch (error) {
+      fetchError = error
+      throw error
+    }
+  })
+  const close = await Promise.race([
+    started.promise,
+    work.then(() => {
+      throw new Error('fetch did not reach the suspension point')
+    }),
+  ])
+  const closing = close()
+  release.resolve()
+  await Promise.all([closing, work])
+  expect(fetchError).toMatchObject({ name: 'AbortError' })
 })
 
-test('402 moves to account B and keeps its mark until Retry-After or the balance probe interval expires', async () => {
-  for (const [retryAfter, expiry] of [
-    [undefined, 301000],
-    ['invalid', 301000],
-    ['7200', 7201000],
-    ['17', 18000],
-    ['Thu, 01 Jan 1970 00:00:11 GMT', 11000],
-    ['0', 1000],
-  ] as const) {
-    const h = await harness([row('a'), row('b')])
-    const marks = new Map<string, number>()
-    let time = 1000
-    let sends = 0
-    const fetch = createFetch({
-      entry: balanceEntry,
-      placeholder,
-      consumer: h.consumer,
-      now: () => time,
-      rateLimitMarks: marks,
-      fetch: async () => {
-        sends++
-        return new Response(sends === 1 ? 'insufficient balance' : 'served B', {
-          status: sends === 1 ? 402 : 200,
-          headers: retryAfter ? { 'retry-after': retryAfter } : {},
-        })
-      },
+const replayBodies: [string, () => BodyInit][] = [
+  ['string', () => 'payload'],
+  ['ArrayBuffer', () => new TextEncoder().encode('payload').buffer],
+  ['Blob', () => new Blob(['payload'])],
+  ['URLSearchParams', () => new URLSearchParams({ key: 'payload' })],
+  [
+    'FormData',
+    () => {
+      const form = new FormData()
+      form.set('key', 'payload')
+      return form
+    },
+  ],
+]
+
+test.each(replayBodies)(
+  'body representations are buffered once and replayed with content type intact (%s)',
+  async (_kind, body) => {
+    await withFailoverFixture(async (h, signal) => {
+      const bodies: string[] = []
+      const types: (string | null)[] = []
+      const fetch = createFetch({
+        entry: fixtureEntries[0],
+        placeholder,
+        consumer: h.consumer,
+        fetch: async (input) => {
+          const request = input as Request
+          bodies.push(await request.text())
+          types.push(request.headers.get('content-type'))
+          return new Response('result', {
+            status: bodies.length === 1 ? 429 : 200,
+          })
+        },
+      })
+      const request = new Request('https://fixture.invalid', {
+        method: 'POST',
+        body: body(),
+        headers: bearer,
+        signal,
+      })
+      await fetch(request)
+      expect(bodies).toHaveLength(2)
+      expect(bodies[0]).toContain('payload')
+      expect(bodies[1]).toBe(bodies[0])
+      expect(types[1]).toBe(types[0])
     })
-    const response = await fetch('https://fixture.invalid', { headers: bearer })
-    expect(response.status).toBe(200)
-    expect(await response.text()).toBe('served B')
-    expect(h.reads).toEqual(['a', 'b'])
-    expect(h.reports).toEqual([])
-    expect([...marks.values()]).toEqual([expiry])
-    if (expiry > time) {
-      await fetch('https://fixture.invalid', { headers: bearer })
-      expect(h.reads.at(-1)).toBe('b')
-    }
-    time = expiry + 1
-    await fetch('https://fixture.invalid', { headers: bearer })
-    expect(h.reads.at(-1)).toBe('a')
-  }
-})
+  },
+)
+
+test.each([
+  [undefined, 301000],
+  ['invalid', 301000],
+  ['7200', 7201000],
+  ['17', 18000],
+  ['Thu, 01 Jan 1970 00:00:11 GMT', 11000],
+  ['0', 1000],
+] as const)(
+  '402 moves to account B and keeps its mark until expiry (Retry-After: %s)',
+  async (retryAfter, expiry) => {
+    await withFailoverFixture(async (h, signal) => {
+      const marks = new Map<string, number>()
+      let time = 1000
+      let sends = 0
+      const fetch = createFetch({
+        entry: balanceEntry,
+        placeholder,
+        consumer: h.consumer,
+        now: () => time,
+        rateLimitMarks: marks,
+        fetch: async () => {
+          sends++
+          return new Response(
+            sends === 1 ? 'insufficient balance' : 'served B',
+            {
+              status: sends === 1 ? 402 : 200,
+              headers: retryAfter ? { 'retry-after': retryAfter } : {},
+            },
+          )
+        },
+      })
+      const request = () =>
+        fetch('https://fixture.invalid', { headers: bearer, signal })
+      const response = await request()
+      expect(response.status).toBe(200)
+      expect(await response.text()).toBe('served B')
+      expect(h.reads).toEqual(['a', 'b'])
+      expect(h.reports).toEqual([])
+      expect([...marks.values()]).toEqual([expiry])
+      if (expiry > time) {
+        await request()
+        expect(h.reads.at(-1)).toBe('b')
+      }
+      time = expiry + 1
+      await request()
+      expect(h.reads.at(-1)).toBe('a')
+    })
+  },
+)
 
 for (const [service, body, moves] of [
   ['deepseek', 'Insufficient Balance', true],
