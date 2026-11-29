@@ -14,6 +14,7 @@ import {
   assertPackageContents,
   assertPackageEntries,
 } from '../scripts/check-package-contents.mjs'
+import { packedRecords } from '../scripts/npm-pack-json.ts'
 
 const root = path.resolve(import.meta.dir, '..')
 const scratch = path.join(root, 'target', 'scratch')
@@ -80,19 +81,27 @@ for (const name of ['opencode', 'pi']) {
           )
         return result.stdout
       }
-      const [pack] = JSON.parse(
-        run(
-          'npm',
-          [
-            'pack',
-            '--ignore-scripts',
-            '--json',
-            '--pack-destination',
-            directory,
-          ],
-          path.join(root, 'packages', name),
+      // npm 12 prints `npm pack --json` as an object keyed by package name
+      // instead of an array, so read both shapes through packedRecords.
+      const [pack] = packedRecords<{
+        filename: string
+        files: { path: string }[]
+      }>(
+        JSON.parse(
+          run(
+            'npm',
+            [
+              'pack',
+              '--ignore-scripts',
+              '--json',
+              '--pack-destination',
+              directory,
+            ],
+            path.join(root, 'packages', name),
+          ),
         ),
-      ) as { filename: string; files: { path: string }[] }[]
+      )
+      if (!pack) throw new Error(`npm pack returned no package for ${name}`)
       assertPackageContents(pack.files, name)
       writeFileSync(
         path.join(consumer, 'package.json'),
