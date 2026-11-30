@@ -98,7 +98,12 @@ async function world(
     rateLimitMarks: new Map(),
     routingWaitTimer,
   })
-  const send = async (input = { ...scope, phase: 'request' as const }) => {
+  const send = async (
+    input: Parameters<typeof adapter.chooseAccount>[0] = {
+      ...scope,
+      phase: 'request',
+    },
+  ) => {
     const choice = await adapter.chooseAccount(input)
     if (typeof choice !== 'string') throw new Error('expected account')
     const headers = await adapter.accountHeaders({
@@ -244,6 +249,36 @@ test('routing OC2 clears the capacity wait timer after a fast answer', async () 
   expect(clock.cancel).toHaveBeenCalledTimes(1)
   clock.advance(600_000)
   expect(calls[0]?.options).toHaveProperty('signal.aborted', false)
+})
+
+test('routing OC2 cancels a pending capacity wait on installer abort', async () => {
+  const clock = routingClock()
+  const { send, h } = await world('fixture-a', false, clock.schedule)
+  const controller = new AbortController()
+  const pending = Promise.withResolvers<void>()
+  const { calls } = routing(async (call) => {
+    if (call === 1)
+      return {
+        refused: { code: 'concurrency_full', resets_at_ms: Date.now() + 1 },
+      }
+    pending.resolve()
+    return undefined
+  })
+  const result = send({ ...scope, phase: 'request', signal: controller.signal })
+  const settled = result.catch((error: unknown) => error)
+  await pending.promise
+  try {
+    expect(calls[1]?.options).toHaveProperty('signal.aborted', false)
+    controller.abort()
+    expect(calls[1]?.options).toHaveProperty('signal.aborted', true)
+    expect(await settled).toBeInstanceOf(Error)
+    expect(h.reads).toEqual([])
+    expect(clock.cancel).toHaveBeenCalledTimes(1)
+  } finally {
+    // Even if cancellation was not forwarded, drain the wait before teardown.
+    clock.advance(600_000)
+    await settled
+  }
 })
 
 test('routing OC2 refusal and no answer authorize and send nothing', async () => {

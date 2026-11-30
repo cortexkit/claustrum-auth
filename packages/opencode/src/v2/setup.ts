@@ -116,7 +116,7 @@ async function catalogFacts(
 export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
   const now = deps.now ?? Date.now
   let closed = false
-  const disposers: (() => Promise<void>)[] = []
+  const disposers: (() => void | Promise<void>)[] = []
   const cleanup = async () => {
     closed = true
     for (const dispose of disposers.splice(0).reverse()) {
@@ -135,16 +135,14 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
   const latestRefusal = new Map<string, string>()
 
   let core: Promise<ServerCore> | undefined
-  const ready = () => {
+  const ready = async (signal?: AbortSignal) => {
+    signal?.throwIfAborted()
     core ??= (async () => {
-      const built = deps.createCore(await catalogFacts(ctx, ids))
-      if (closed) {
-        // Disposed while the catalog was read: nothing may keep running.
-        await built.disposeLimits?.()
-        await built.hub.dispose()
-        throw new Error('claustrum-auth plugin: stopped.')
-      }
-      disposers.push(async () => {
+      const facts = await catalogFacts(ctx, ids)
+      if (closed) throw new Error('claustrum-auth plugin: stopped.')
+      const built = deps.createCore(facts)
+      // Installations can write final limit evidence during disposal.
+      disposers.unshift(async () => {
         await built.disposeLimits?.()
         await built.hub.dispose()
       })
@@ -156,10 +154,20 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
       }
       return built
     })()
-    return core
+    if (!signal) return core
+    // Discovery is shared across requests. Abort the hook's wait, not the refresh.
+    const stopped = Promise.withResolvers<never>()
+    const abort = () => stopped.reject(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+    if (signal.aborted) abort()
+    try {
+      const built = await Promise.race([core, stopped.promise])
+      signal.throwIfAborted()
+      return built
+    } finally {
+      signal.removeEventListener('abort', abort)
+    }
   }
-  const consumerOf = async (provider: string) =>
-    (await ready()).consumers.get(provider)
 
   // OpenCode 2 activation: the host's login picker calls this, and only on
   // success stores the placeholder that makes later requests the plugin's.
@@ -248,6 +256,20 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
       })
       disposers.push(() => methods.dispose())
       const handshakes = createHandshakeState()
+      const adapter = createVaultAdapter({
+        entry,
+        provider,
+        consumer: async (signal) =>
+          (await ready(signal)).consumers.get(provider),
+        limits: async (signal) => (await ready(signal)).limits?.(provider),
+        rateLimitMarks: marks,
+        now,
+        onError: deps.onError,
+        onRefusal: (code) => latestRefusal.set(provider, code),
+        handshakes,
+        authority: deps.authority,
+      })
+      disposers.push(() => adapter.dispose())
       const scoped = { providerID: provider }
       // Registered before the installer, whose hooks the host runs after
       // these: an owned handshake's origin is checked here, before any
@@ -280,18 +302,7 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
       disposers.push(() => requestHook.dispose())
       const installation = await installOpenCode2Auth<never, VaultAttempt>(
         ctx,
-        createVaultAdapter({
-          entry,
-          provider,
-          consumer: () => consumerOf(provider),
-          limits: async () => (await ready()).limits?.(provider),
-          rateLimitMarks: marks,
-          now,
-          onError: deps.onError,
-          onRefusal: (code) => latestRefusal.set(provider, code),
-          handshakes,
-          authority: deps.authority,
-        }),
+        adapter,
         {
           gateOnPlaceholder: {
             credential(headers) {

@@ -49,7 +49,7 @@ import {
   vaultOffText,
 } from './messages.ts'
 
-// Capacity waits have no deadline or OpenCode 2 hook signal; cap each choice, and let the host cap retries.
+// Cap each routing choice even if the host never cancels the hook.
 const routingCapacityWaitMs = 10 * 60 * 1000
 
 function startRoutingWaitTimer(ms: number, expire: () => void): () => void {
@@ -262,13 +262,13 @@ export interface VaultAdapterOptions {
    * The provider's hub member, once the hub is built; undefined when the
    * host's catalog does not hold the provider.
    */
-  consumer: () => Promise<ServingConsumer | undefined>
+  consumer: (signal?: AbortSignal) => Promise<ServingConsumer | undefined>
   /**
    * Accounts a balance 402 or 429 marked, with the time the mark ends. Shared with the
    * installation's `limit` listener, which writes it.
    */
   rateLimitMarks: Map<string, number>
-  limits?: () => Promise<AccountLimits | undefined>
+  limits?: (signal?: AbortSignal) => Promise<AccountLimits | undefined>
   now?: () => number
   routingWaitTimer?: typeof startRoutingWaitTimer
   /** Errors of the 401 report, which never reach the host. */
@@ -298,6 +298,8 @@ async function rebuild(request: Request, url: URL, headers: Headers) {
   })
 }
 
+type Adapter = OpenCode2AuthAdapter<never, VaultAttempt, ChooseAccountResult>
+
 /**
  * The OpenCode 2 adapter for one served provider. The installer runs it only
  * for owned transports: requests carrying this provider's placeholder in
@@ -306,7 +308,7 @@ async function rebuild(request: Request, url: URL, headers: Headers) {
  */
 export function createVaultAdapter(
   options: VaultAdapterOptions,
-): OpenCode2AuthAdapter<never, VaultAttempt, ChooseAccountResult> {
+): Adapter & { dispose(): void } {
   const now = options.now ?? Date.now
   const localCauses = new Map<
     string,
@@ -323,7 +325,6 @@ export function createVaultAdapter(
       options.onRefusal?.(error.code)
     return servingError(error, options.provider, options.entry.origins)
   }
-  type Adapter = OpenCode2AuthAdapter<never, VaultAttempt, ChooseAccountResult>
   const inspectEvent: Adapter['inspectEvent'] = options.entry.handshakeOrigins
     ?.length
     ? ({ transport, data, attempt }) => {
@@ -382,7 +383,13 @@ export function createVaultAdapter(
   }
   return {
     providerID: options.provider,
+    dispose() {
+      routingChoices.clear()
+      billingAttempts?.clear()
+    },
     async chooseAccount(input) {
+      const { signal } = input
+      signal?.throwIfAborted()
       if (hasBillingAccessor() && input.hostAttempt !== undefined) {
         billingAttempts ??= new Map()
         billingAttempts.set(
@@ -398,12 +405,14 @@ export function createVaultAdapter(
       // refused the same way for every account, before any vault read.
       if (options.entry.class === 'C' || options.entry.class === 'D')
         throw refuse(new ClaustrumAuthError('placement-refused'))
-      const consumer = await options.consumer()
+      const consumer = await options.consumer(signal)
+      signal?.throwIfAborted()
       if (!consumer) {
         if (input.phase === 'retry') return undefined
         throw await noAccount()
       }
-      const limits = await options.limits?.()
+      const limits = await options.limits?.(signal)
+      signal?.throwIfAborted()
       const candidates: LimitCandidate[] = limits
         ? await limits.candidates()
         : consumer.routingRows().map((row) => {
@@ -433,6 +442,7 @@ export function createVaultAdapter(
               blockers,
             }
           })
+      signal?.throwIfAborted()
       if (!candidates.length) {
         if (input.phase === 'retry') return undefined
         throw await noAccount()
@@ -450,6 +460,10 @@ export function createVaultAdapter(
       const routingWait = hasVaultRoutingAccessor()
         ? new AbortController()
         : undefined
+      const routingSignal =
+        routingWait && signal
+          ? AbortSignal.any([routingWait.signal, signal])
+          : (routingWait?.signal ?? signal)
       const cancelRoutingWait = routingWait
         ? (options.routingWaitTimer ?? startRoutingWaitTimer)(
             routingCapacityWaitMs,
@@ -467,8 +481,9 @@ export function createVaultAdapter(
           input.sessionID,
           excluded,
           selected?.account.accountId,
-          routingWait?.signal,
+          routingSignal,
         )
+        signal?.throwIfAborted()
         if (routed) {
           routingChoices.set(socketKey(input.sessionID, input.kind), routed)
           if (routingChoices.size > 256) {
@@ -534,6 +549,7 @@ export function createVaultAdapter(
       kind,
       modelID,
       accountId,
+      signal,
     }): Promise<AccountHeadersResult<VaultAttempt>> {
       // HTTP: the vault is read in `rewriteRequest`, after the origin check.
       // A handshake gives the adapter no async step after its URL is known,
@@ -558,15 +574,19 @@ export function createVaultAdapter(
       // The handshake URL has no account segment the plugin could fill.
       if (options.entry.class !== 'A')
         throw refuse(new ClaustrumAuthError('placement-refused'))
-      const consumer = await options.consumer()
+      const consumer = await options.consumer(signal)
+      signal?.throwIfAborted()
       if (!consumer) throw new Error(noAccountText(options.provider))
-      const limits = await options.limits?.()
+      const limits = await options.limits?.(signal)
+      signal?.throwIfAborted()
       if (!routed && limits && !(await limits.beforeDispatch(accountId)))
         throw await noAccount()
+      signal?.throwIfAborted()
       const observation = limits?.observe(accountId)
       let receipt: ClaustrumScopedAttempt
       try {
-        receipt = await consumer.authorize(accountId)
+        receipt = await consumer.authorize(accountId, signal)
+        signal?.throwIfAborted()
         if (routed && receipt.credentialId !== routed.credentialId)
           throw new ClaustrumAuthError('routing-no-answer')
       } catch (error) {
@@ -620,9 +640,14 @@ export function createVaultAdapter(
       if (data) data.sentAt = now()
       return undefined
     },
-    async rewriteRequest({ request, accountId, attempt }) {
+    async rewriteRequest({
+      request,
+      accountId,
+      attempt,
+      signal = request.signal,
+    }) {
       const holder = attempt.data
-      const consumer = await options.consumer()
+      const consumer = await options.consumer(signal)
       if (!consumer) throw new Error(noAccountText(options.provider))
       // Only the chosen account may serve this attempt, so routing inside the
       // shared callbacks sees that one row and no marks.
@@ -638,7 +663,7 @@ export function createVaultAdapter(
             reportFailure: (...args) => consumer.reportFailure(...args),
           },
           now,
-          limits: options.limits,
+          limits: async () => options.limits?.(signal),
         },
         holder?.routed !== undefined,
       )
@@ -649,8 +674,9 @@ export function createVaultAdapter(
         served = await callbacks.request(
           new URL(request.url),
           new Headers(request.headers),
-          request.signal,
+          signal,
         )
+        signal.throwIfAborted()
       } catch (error) {
         throw refuse(error)
       }
