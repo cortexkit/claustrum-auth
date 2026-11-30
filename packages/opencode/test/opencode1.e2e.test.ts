@@ -161,16 +161,17 @@ describe.skipIf(!enabled)(`OpenCode 1 real host (${process.platform})`, () => {
         cerebras: { type: 'api', key: placeholderOf('cerebras') },
       })
       const h = await host(p)
-      expect((await h.turn('cerebras')).error).toBeUndefined()
-      expect(turns().map((request) => request.headers.authorization)).toEqual([
-        'Bearer real-shape-cerebras-key',
-      ])
+      // The title can send first; wait for the vault account list to commit.
       const session = await h.session()
       const refusals = await h.command(session, 'refusals')
       expect(refusals).toContain('Rows left to other plugins: 0')
       expect(refusals).toContain(
         'apikey:missing-auth-method: unknown-auth-method',
       )
+      expect((await h.turn('cerebras')).error).toBeUndefined()
+      expect(turns().map((request) => request.headers.authorization)).toEqual([
+        'Bearer real-shape-cerebras-key',
+      ])
       // The first turn also generates a title. Each physical send must read
       // the same owned credential, rather than reusing a token across sends.
       // OpenCode 1 sends the title request alongside the turn and doesn't
