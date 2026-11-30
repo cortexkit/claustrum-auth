@@ -14,6 +14,7 @@ import {
   statusVaultOrder,
 } from '@cortexkit/common-auth/limits'
 import { placeholderSecret } from '@cortexkit/common-auth/opencode2'
+import { testTiming, withTestTiming } from '../../../core/test/phase-timing.ts'
 import {
   createVaultAdapter,
   inspectResponsesFrame,
@@ -161,30 +162,52 @@ test('OpenCode 2 payment recovery clears once across subsequent healthy requests
   }
 })
 
-test('an expired OpenCode 2 rate probe clears once and fences delayed rate evidence', async () => {
-  for (const transport of ['http', 'ws']) {
-    let time = 1000
-    const { host, lastCore } = await startServer({
-      table: socketTable,
-      rows: [row('a1')],
-      now: () => time,
-    })
-    await login(host, 'fixture-a')
-    const core = lastCore()
-    if (!core) throw new Error('Expected core')
-    const limits = await core.limits('fixture-a')
-    const route = core.consumers.get('fixture-a')?.routingRows()[0].id
-    if (!route) throw new Error('Expected route')
-    const delayed = limits.observe(route)
-    const perform = async (status: number) => {
-      const s = scope('fixture-a')
-      if (transport === 'http') {
-        const sent = await send(
-          host,
-          'fixture-a',
-          post(`${origin}/v1`, bearer('fixture-a')),
-          s,
-        )
+test.each(['http', 'ws'] as const)(
+  'an expired OpenCode 2 rate probe clears once and fences delayed rate evidence (%s)',
+  (transport) =>
+    withTestTiming(`expired OpenCode 2 rate probe (${transport})`, () => {
+      const controller = new AbortController()
+      const { signal } = controller
+      const work: Promise<void> = checkExpiredRateProbe(
+        transport,
+        signal,
+        async () => {
+          controller.abort()
+          await Promise.allSettled([work])
+        },
+      )
+      return work.catch((error) => {
+        if (!signal.aborted || error !== signal.reason) throw error
+      })
+    }),
+)
+
+async function checkExpiredRateProbe(
+  transport: 'http' | 'ws',
+  signal: AbortSignal,
+  beforeDispose: () => Promise<void>,
+) {
+  const provider = 'fixture-a'
+  const sentAt = 1000
+  let time = sentAt
+  const { host, lastCore } = await startServer({
+    // Discovery need not commit empty private rosters for unrelated providers.
+    table: socketTable.filter((entry) => entry.hosts.opencode2 === provider),
+    rows: [row('a1')],
+    now: () => time,
+    beforeDispose,
+  })
+  const dispatch = async () => {
+    signal.throwIfAborted()
+    const s = scope(provider)
+    const sent =
+      transport === 'http'
+        ? await send(host, provider, post(`${origin}/v1`, bearer(provider)), s)
+        : undefined
+    if (!sent) await handshake(host, provider, socketURL, s)
+    return async (status: number) => {
+      signal.throwIfAborted()
+      if (sent) {
         await (
           await answer(
             host,
@@ -196,7 +219,6 @@ test('an expired OpenCode 2 rate probe clears once and fences delayed rate evide
           )
         ).text()
       } else {
-        await handshake(host, 'fixture-a', socketURL, s)
         await receive(
           host,
           s,
@@ -218,39 +240,59 @@ test('an expired OpenCode 2 rate probe clears once and fences delayed rate evide
         decision: { retry: false },
       })
     }
-    await perform(429)
-    const until = transport === 'http' ? 18000 : 61000
-    time = 2000
-    await perform(200)
-    expect([...(await limits.marks())].map(([, deadline]) => deadline)).toEqual(
-      [until],
-    )
-    time = until
-    await perform(200)
-    await limits.beforeDispatch(route)
-    const response = new Response('delayed rate refusal', {
-      status: 429,
-      headers: { 'retry-after': '3600' },
-    })
-    const signal = await limitFromReply({
-      account: delayed.binding.account,
-      service: 'fixture-a',
-      status: response.status,
-      headers: response.headers,
-      now: 1000,
-    })
-    const mark = markFromSignal(signal, statusVaultOrder.markers.opencode2, {
-      now: 1000,
-    })
-    if (!mark) throw new Error('Expected delayed rate mark')
-    limits.mark(delayed, mark, 1000)
-    await limits.flush()
-    expect({ transport, marks: [...(await limits.marks())] }).toEqual({
-      transport,
-      marks: [],
-    })
   }
-})
+  const refuse = await dispatch()
+  const core = lastCore()
+  if (!core) throw new Error('Expected core')
+  const limits = await core.limits(provider)
+  const route = core.consumers.get(provider)?.routingRows()[0].id
+  if (!route) throw new Error('Expected route')
+  const delayed = limits.observe(route)
+  await refuse(429)
+  // Publish at each boundary rather than letting the registry timer choose
+  // whether the mark and clear are persisted in separate batches.
+  await limits.flush()
+  signal.throwIfAborted()
+  const marked = limits.observe(route).baseRevision
+  expect(marked).toBe(delayed.baseRevision + 1)
+
+  const timing = testTiming()
+  const until = transport === 'http' ? 18000 : 61000
+  time = sentAt + 1
+  await (await dispatch())(200)
+  const active = await timing.phase('active marks', () => limits.marks())
+  signal.throwIfAborted()
+  expect([...active.values()]).toEqual([until])
+
+  time = until
+  await (await dispatch())(200)
+  await limits.flush()
+  signal.throwIfAborted()
+  const recovered = limits.observe(route)
+  expect(recovered).toMatchObject({
+    baseRevision: marked + 1,
+    rateProbe: false,
+  })
+
+  const parsed = await limitFromReply({
+    account: delayed.binding.account,
+    service: provider,
+    status: 429,
+    headers: new Headers({ 'retry-after': '3600' }),
+    now: sentAt,
+  })
+  const mark = markFromSignal(parsed, statusVaultOrder.markers.opencode2, {
+    now: sentAt,
+  })
+  if (!mark) throw new Error('Expected delayed rate mark')
+  signal.throwIfAborted()
+  limits.mark(delayed, mark, sentAt)
+  await limits.flush()
+  const final = await timing.phase('final marks', () => limits.marks())
+  signal.throwIfAborted()
+  expect([...final]).toEqual([])
+  expect(limits.observe(route).baseRevision).toBe(recovered.baseRevision)
+}
 
 test('a successful OpenCode 2 top-up probe clears an active balance mark through the registry', async () => {
   let time = 1000

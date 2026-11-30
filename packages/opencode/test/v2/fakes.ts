@@ -296,6 +296,7 @@ export async function startServer(
     table?: readonly ProviderEntry[]
     now?: () => number
     observe?: ServerDeps['observe']
+    beforeDispose?: () => Promise<unknown>
     /**
      * Receives a mark as each setup phase ends, for a test's phase clock. The
      * token write is one owner-only private write, so its mark carries that
@@ -309,7 +310,20 @@ export async function startServer(
   const dir = await mkdtemp(path.join(scratch, 'opencode2-'))
   // Arm this test's cleanup before tracking the folder: the leak check
   // above must not see the folder this test just created.
-  afterThisTest(() => removeScratch(dir))
+  let closeServer: (() => void | Promise<void>) | undefined
+  afterThisTest(async () => {
+    // Bun can time out an async body without stopping its pending hook work.
+    // Drain that work before closing the server or removing its state.
+    try {
+      await options.beforeDispose?.()
+    } finally {
+      try {
+        await closeServer?.()
+      } finally {
+        await removeScratch(dir)
+      }
+    }
+  })
   liveDirs.add(dir)
   options.clock?.mark('scratch folder')
   const tokenPath = path.join(dir, 'token.json')
@@ -387,6 +401,7 @@ export async function startServer(
     options.catalog ??
       table.map((entry) => ({ id: entry.hosts.opencode2 as string })),
   )
+  closeServer = () => host.dispose()
   const relay = options.hosted
     ? installVaultHost(options.hosted === 'relay' ? client : undefined)
     : undefined
@@ -426,11 +441,11 @@ export async function startServer(
     onError: (error) => errors.push(error),
   }
   const dispose = await setupServer(host.ctx, deps)
-  options.clock?.mark('plugin setup')
-  afterThisTest(async () => {
+  closeServer = async () => {
     host.dispose()
     await dispose()
-  })
+  }
+  options.clock?.mark('plugin setup')
   return { host, vault, errors, dir, lastCore: () => core, relay }
 }
 
