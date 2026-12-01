@@ -323,25 +323,28 @@ test('routing OC2 retry excludes earlier keys and asks again', async () => {
   expect(ids[0]).not.toBe(ids[1])
 })
 
-test('routing OC2 balance reports once and never for auth rate limits or self-set caps', async () => {
-  for (const [service, status, body, code] of [
-    ['deepseek', 402, '{}', 'http_402'],
-    ['deepseek', 402, '{"error":{"code":"request_failed"}}', 'http_402'],
-    [
-      'openrouter',
-      402,
-      '{"error":{"metadata":{"limit_source":"openrouter_credits"}}}',
-      'openrouter_credits',
-    ],
-    [
-      'openrouter',
-      402,
-      '{"error":{"metadata":{"limit_source":"key_limit"}}}',
-      undefined,
-    ],
-    ['deepseek', 401, '{}', undefined],
-    ['deepseek', 429, '{}', undefined],
-  ] as const) {
+// Each case writes and loads an on-disk roster. Give those writes a separate
+// test deadline per case so teardown doesn't interrupt a later case.
+test.each([
+  ['deepseek', 402, '{}', 'http_402'],
+  ['deepseek', 402, '{"error":{"code":"request_failed"}}', 'http_402'],
+  [
+    'openrouter',
+    402,
+    '{"error":{"metadata":{"limit_source":"openrouter_credits"}}}',
+    'openrouter_credits',
+  ],
+  [
+    'openrouter',
+    402,
+    '{"error":{"metadata":{"limit_source":"key_limit"}}}',
+    undefined,
+  ],
+  ['deepseek', 401, '{}', undefined],
+  ['deepseek', 429, '{}', undefined],
+] as const)(
+  'routing OC2 balance reports once and never for auth rate limits or self-set caps (%s, HTTP %i, %s)',
+  async (service, status, body, code) => {
     const { send, adapter } = await world(service)
     const { reports } = routing(async () => ({ account_id: 'b' }))
     const { attempt } = await send()
@@ -364,8 +367,8 @@ test('routing OC2 balance reports once and never for auth rate limits or self-se
           ]
         : [],
     )
-  }
-})
+  },
+)
 
 test('routing OC2 completed routed replies report served once with only rate-limit headers', async () => {
   const { send } = await world()
@@ -472,8 +475,9 @@ test('routing OC2 cuts send no served; terminal cancellation sends exactly one',
   }
 })
 
-test('routing OC2 non-2xx replies never report served', async () => {
-  for (const status of [400, 401, 402, 403, 429, 500]) {
+test.each([400, 401, 402, 403, 429, 500])(
+  'routing OC2 non-2xx replies never report served (HTTP %i)',
+  async (status) => {
     const { send, adapter } = await world('deepseek')
     const { reports } = routing(async () => ({ account_id: 'b' }))
     const { attempt, respond } = await send()
@@ -501,8 +505,8 @@ test('routing OC2 non-2xx replies never report served', async () => {
           ]
         : [],
     )
-  }
-})
+  },
+)
 
 test('routing OC2 absent accessor and subscription rows add no completion observation', async () => {
   for (const subscription of [false, true]) {
