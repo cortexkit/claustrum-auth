@@ -62,6 +62,7 @@ const REUSE_CLI_DIR = process.env.CLAUSTRUM_AUTH_OPENCODE2_E2E_CLI_DIR
 export const OPENCODE_CLI_VERSION = '2.4.3'
 const PASSWORD = 'claustrum-auth-e2e-loopback-only'
 const METHOD = 'claustrum-auth'
+const SETUP_TIMEOUT_MS = 300_000
 
 let scratch = ''
 let cli = ''
@@ -313,6 +314,46 @@ class Scenario {
     return rows
       .filter((row) => row.integrationID === provider && row.active)
       .map((row) => row.value)
+  }
+
+  async waitForIntegration(provider: string, signal: AbortSignal) {
+    const catalog = new URL('/api/integration', this.serverURL)
+    catalog.searchParams.set('location[directory]', this.project)
+    const init = {
+      headers: { authorization: `Basic ${btoa(`opencode:${PASSWORD}`)}` },
+      signal,
+    }
+    const events = await fetch(
+      `${this.serverURL}/api/event?types=integration.updated`,
+      init,
+    )
+    if (!events.ok || !events.body)
+      throw new Error(`OpenCode event stream: HTTP ${events.status}`)
+    const reader = events.body.getReader()
+    try {
+      // Subscribe before reading the catalog so registration can't be missed.
+      for (;;) {
+        const response = await fetch(catalog, init)
+        if (!response.ok)
+          throw new Error(`OpenCode integration list: HTTP ${response.status}`)
+        const { data } = (await response.json()) as {
+          data: { id: string; methods: { id?: string }[] }[]
+        }
+        if (
+          data.some(
+            ({ id, methods }) =>
+              id === provider && methods.some(({ id }) => id === METHOD),
+          )
+        )
+          return
+        if ((await reader.read()).done)
+          throw new Error(
+            `OpenCode closed its event stream before registering ${provider}`,
+          )
+      }
+    } finally {
+      await reader.cancel().catch(() => undefined)
+    }
   }
 
   /**
@@ -719,6 +760,7 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
   test.skipIf(process.env.CLAUSTRUM_AUTH_SETUP_E2E !== '1')(
     'setup test build enrolls a clean OpenCode 2 profile and its printed activation serves a fixture request',
     async () => {
+      const deadline = AbortSignal.timeout(SETUP_TIMEOUT_MS)
       let printed = ''
       await scenario(
         [
@@ -735,6 +777,8 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
         ],
         async (run) => {
           expect(await run.credentials('fixture-a')).toEqual([])
+          // Login looks up integrations once after a 5 s plugin wait; test the printed command, not cold startup.
+          await run.waitForIntegration('fixture-a', deadline)
           const args = printed.split(' ')
           expect(args.shift()).toBe('opencode')
           const login = await run.cli('printed setup login', [
@@ -850,7 +894,7 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
         },
       )
     },
-    300_000,
+    SETUP_TIMEOUT_MS,
   )
 
   test('serving: owned bearer, 429 failover, 401 report, class B, class C, misplaced placeholder, wrong origin, user key, reserved', async () => {
