@@ -19,10 +19,10 @@
       "name": "@cortexkit/claustrum-auth-core",
       "version": "0.0.0",
       "dependencies": {
-        "@cortexkit/claustrum-client": "^0.22.0",
-        "@cortexkit/common-auth": "^0.62.2",
+        "@cortexkit/claustrum-client": "^0.24.0",
+        "@cortexkit/common-auth": "^0.63.2",
         "@cortexkit/private-files": "^0.2.2",
-        "@cortexkit/subc-client": "^0.26.8",
+        "@cortexkit/subc-client": "^0.28.0",
       },
     },
     "packages/opencode": {
@@ -32,10 +32,10 @@
         "claustrum-auth": "./dist/setup-bin.js",
       },
       "dependencies": {
-        "@cortexkit/claustrum-client": "^0.22.0",
-        "@cortexkit/common-auth": "^0.62.2",
+        "@cortexkit/claustrum-client": "^0.24.0",
+        "@cortexkit/common-auth": "^0.63.2",
         "@cortexkit/private-files": "^0.2.2",
-        "@cortexkit/subc-client": "^0.26.8",
+        "@cortexkit/subc-client": "^0.28.0",
       },
       "devDependencies": {
         "@cortexkit/claustrum-auth-core": "workspace:*",
@@ -53,10 +53,10 @@
       "name": "@cortexkit/pi-claustrum-auth",
       "version": "0.5.4",
       "dependencies": {
-        "@cortexkit/claustrum-client": "^0.22.0",
-        "@cortexkit/common-auth": "^0.62.2",
+        "@cortexkit/claustrum-client": "^0.24.0",
+        "@cortexkit/common-auth": "^0.63.2",
         "@cortexkit/private-files": "^0.2.2",
-        "@cortexkit/subc-client": "^0.26.8",
+        "@cortexkit/subc-client": "^0.28.0",
       },
       "devDependencies": {
         "@cortexkit/claustrum-auth-core": "workspace:*",
@@ -152,9 +152,9 @@
 
     "@cortexkit/claustrum-auth-core": ["@cortexkit/claustrum-auth-core@workspace:packages/core"],
 
-    "@cortexkit/claustrum-client": ["@cortexkit/claustrum-client@0.22.0", "", { "dependencies": { "@cortexkit/store": "^0.2.3", "@cortexkit/subc-client": "^0.26.8" } }, "sha512-obIzV3mgTZpLhOoHF3bJPodeH1L7WG+r/i/h589AQblxoJj1He7SV106mQ7p+MppC+UsALRIsFeocVZ2ZzfHAw=="],
+    "@cortexkit/claustrum-client": ["@cortexkit/claustrum-client@0.24.0", "", { "dependencies": { "@cortexkit/store": "^0.2.3", "@cortexkit/subc-client": ">=0.26.11 <0.29.0" } }, "sha512-Ve6I9S5UEXGNwwjcQzSNcJuMXI5vNpB9/6rSqgGTC6gphRUUelG1ze5YfhgGD+BO9sEKxkws2E6dO2B8XEs65A=="],
 
-    "@cortexkit/common-auth": ["@cortexkit/common-auth@0.62.2", "", { "dependencies": { "@cortexkit/private-files": "^0.2.2", "jsonc-parser": "^3.3.1" }, "peerDependencies": { "@cortexkit/claustrum-client": ">=0.6.2", "@cortexkit/opencode-sidebar": ">=0.1.0 <0.4.0", "@cortexkit/subc-client": "^0.16.0 || ^0.22.0 || ^0.24.0 || ^0.26.8", "@opencode/plugin": ">=2.0.21", "@opentui/core": ">=0.4.5", "@opentui/solid": ">=0.4.5", "solid-js": ">=1.9.12 <2" }, "optionalPeers": ["@cortexkit/claustrum-client", "@cortexkit/opencode-sidebar", "@cortexkit/subc-client", "@opencode/plugin", "@opentui/core", "@opentui/solid", "solid-js"] }, "sha512-zlHO5xzD1NZpJ0oSre67PbDF7UVTW+sRBGk1hb2ZhLavRp1ewW4lkM1/fUfdHe5MuklY0dm376zAcfLG1oQXbQ=="],
+    "@cortexkit/common-auth": ["@cortexkit/common-auth@0.63.2", "", { "dependencies": { "@cortexkit/private-files": "^0.2.2", "jsonc-parser": "^3.3.1" }, "peerDependencies": { "@cortexkit/claustrum-client": ">=0.6.2", "@cortexkit/opencode-sidebar": ">=0.1.0 <0.4.0", "@cortexkit/subc-client": "^0.16.0 || ^0.22.0 || ^0.24.0 || ^0.26.8 || ^0.28.0", "@opencode/plugin": ">=2.0.21", "@opentui/core": ">=0.4.5", "@opentui/solid": ">=0.4.5", "solid-js": ">=1.9.12 <2" }, "optionalPeers": ["@cortexkit/claustrum-client", "@cortexkit/opencode-sidebar", "@cortexkit/subc-client", "@opencode/plugin", "@opentui/core", "@opentui/solid", "solid-js"] }, "sha512-w/KHddBNqzkcbbjw/hiVkgOq9yUp0WRjiJHvoc49BDC36SCprFZBxSt6wxqD0Fz6XwCJX43jMRWZ3Yg2yr7rkA=="],
 
     "@cortexkit/opencode-claustrum-auth": ["@cortexkit/opencode-claustrum-auth@workspace:packages/opencode"],
 
@@ -164,7 +164,7 @@
 
     "@cortexkit/store": ["@cortexkit/store@0.2.3", "", { "dependencies": { "@cortexkit/private-files": "^0.2.0" } }, "sha512-cOCjAhb2rJp9u71xHXTlb2tS67237hHVN5DCB+aVh9S/FSu1UjOj8j/LjTSnVAZYXrNuWWb8eoQghiEcDtNT8g=="],
 
-    "@cortexkit/subc-client": ["@cortexkit/subc-client@0.26.8", "", {}, "sha512-Vu7YbQymDgmsgNJWMMFhJqexB4WAtOdke+921La6dfOixswb0i/2wg47d7ANoKzNhhDgcaub2lEnEiaXDBLVsg=="],
+    "@cortexkit/subc-client": ["@cortexkit/subc-client@0.28.0", "", {}, "sha512-Rwxvc4wbbyMjPnmfdL1QFp6LhkgO6w+4daKb6Va7lXS1H/EANmWIUkFtzhJAEwtb9TwVJpytSZUAh3adPu0KFA=="],
 
     "@earendil-works/pi-agent-core": ["@earendil-works/pi-agent-core@1.7.0", "", { "dependencies": { "@earendil-works/pi-ai": "1.7.0", "@earendil-works/pi-schema": "1.7.0" } }, "sha512-pLs/wTAcrUnKDILPHjnd7RiDZSotAhJ965LwVc8x37TeWF+k+vKPMmAW6Z1T8XMQuICbIYusjkT7K0lmjgQwrg=="],
 

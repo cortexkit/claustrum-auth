@@ -12,9 +12,9 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@cortexkit/claustrum-client": "^0.22.0",
-    "@cortexkit/common-auth": "^0.62.2",
+    "@cortexkit/claustrum-client": "^0.24.0",
+    "@cortexkit/common-auth": "^0.63.2",
     "@cortexkit/private-files": "^0.2.2",
-    "@cortexkit/subc-client": "^0.26.8"
+    "@cortexkit/subc-client": "^0.28.0"
   }
 }

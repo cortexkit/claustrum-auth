@@ -553,8 +553,8 @@ test('installer subscribes only to OpenCode 2 session deletion and terminal exec
     table: [table[0]],
   })
   expect(host.eventSubscriptions).toEqual([
+    ['session.deleted'],
     [
-      'session.deleted',
       'session.execution.succeeded',
       'session.execution.failed',
       'session.execution.interrupted',
