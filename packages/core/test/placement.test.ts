@@ -1,8 +1,11 @@
 import { expect, test } from 'bun:test'
 import {
+  checkHandshakeOrigin,
+  checkOrigin,
   checkPlacement,
   createFetch,
   fixtureEntries,
+  redactResponse,
   servingCallbacks,
   supportedProviders,
 } from '../test-entry.ts'
@@ -148,6 +151,35 @@ test('origin guard refuses scheme host port and credentials before vault reads o
     'fixture-b',
     'fixture-c',
   ])
+})
+
+test.each(['fixture-user@', ':fixture-pass@'])(
+  'HTTP rejects URL user info %s',
+  (userInfo) => {
+    expect(() =>
+      checkOrigin(
+        new URL(`https://${userInfo}fixture.invalid`),
+        fixtureEntries[0],
+      ),
+    ).toThrow('origin-refused')
+  },
+)
+
+test('HTTP origin does not authorize a handshake when the WS allowlist is absent', () => {
+  expect(() =>
+    checkHandshakeOrigin(new URL('https://fixture.invalid'), fixtureEntries[0]),
+  ).toThrow('origin-refused')
+})
+
+test('a served key is not echoed in response headers on success', async () => {
+  const material = 'synthetic-fixture-credential'
+  const response = new Response('ok', {
+    headers: { 'x-provider-note': `kept ${material}` },
+  })
+  const redacted = await redactResponse(response, [material])
+  expect(redacted.headers.get('x-provider-note')).toContain('kept ')
+  expect(redacted.headers.get('x-provider-note')).not.toContain(material)
+  expect(await redacted.text()).toBe('ok')
 })
 
 test('class C and D requests get zero vault reads even with a bearer placeholder', async () => {
