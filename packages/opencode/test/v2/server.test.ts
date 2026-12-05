@@ -577,48 +577,76 @@ test('activation refuses with a fixed message when vault mode is off or the prov
 test('an owned request is served in order: origin, authorize, Authorization; nothing else changes', async () => {
   const { host, vault } = await startServer()
   await login(host, 'fixture-a')
-  const sent = await send(
+  const url = `${origin}/v1/chat/completions?x=1`
+  const bytes = Uint8Array.of(0, 0xff, 0xc0, 0x80, 10)
+  const { request } = await send(
     host,
     'fixture-a',
-    post(
-      `${origin}/v1/chat/completions?x=1`,
-      {
+    new Request(url, {
+      method: 'POST',
+      headers: {
         ...bearer('fixture-a'),
+        'content-type': 'application/octet-stream',
         'x-extra': 'kept',
       },
-      '{"model":"m"}',
-    ),
+      body: bytes,
+    }),
   )
-  expect(sent.request.url).toBe(`${origin}/v1/chat/completions?x=1`)
-  expect(sent.request.headers.get('authorization')).toBe('Bearer secret-a1-1')
-  expect(sent.request.headers.get('x-extra')).toBe('kept')
-  expect(await sent.request.text()).toBe('{"model":"m"}')
+  expect(request.url).toBe(url)
+  expect(request.method).toBe('POST')
+  expect([...request.headers]).toEqual([
+    ['authorization', 'Bearer secret-a1-1'],
+    ['content-type', 'application/octet-stream'],
+    ['x-extra', 'kept'],
+  ])
+  expect(new Uint8Array(await request.arrayBuffer())).toEqual(bytes)
   expect(vault.reads).toEqual(['a1'])
-  for (const [, value] of sent.request.headers)
-    expect(value).not.toContain(placeholderSecret('fixture-a'))
 })
 
-test("a route withdrawn after it was chosen is refused with the plugin's own text and sends nothing", async () => {
+test('a withdrawn route reported by consumer.authorize refuses the HTTP draft with fixed text', async () => {
   // OpenCode 2 chose the account from the roster; the plugin then authorizes
   // it for the send, and the vault reports the route disabled, removed or
   // changed since that read.
-  const { host, lastCore } = await startServer()
+  const { host, lastCore, vault } = await startServer({
+    rows: [row('a1'), row('a2')],
+  })
   await login(host, 'fixture-a')
   const consumer = lastCore()?.consumers.get('fixture-a')
   if (!consumer) throw new Error('no fixture-a consumer')
-  consumer.authorize = async () => {
+  const url = `${origin}/v1`
+  const s = scope('fixture-a')
+  const warm = await send(host, 'fixture-a', post(url, bearer('fixture-a')), s)
+  expect(warm.request.headers.get('authorization')).toBe('Bearer secret-a1-1')
+  expect(vault.reads).toEqual(['a1'])
+  const calls: string[] = []
+  consumer.authorize = async (accountId) => {
+    calls.push(accountId)
     throw new ClaustrumConsumerError(
       'route-unavailable',
       'Claustrum route is disabled, removed or changed',
     )
   }
-  const error = await send(
-    host,
-    'fixture-a',
-    post(`${origin}/v1`, bearer('fixture-a')),
-  ).catch((e) => e)
-  expect(error.message).toContain('no longer serves this account for fixture-a')
-  expect(error.message).not.toContain('Claustrum route is disabled')
+  const draft = {
+    ...s,
+    request: new Request(url, { headers: bearer('fixture-a') }),
+  }
+  const error = await trigger(host, 'http.request', draft).catch(
+    (e: unknown) => e,
+  )
+  expect(error).toBeInstanceOf(Error)
+  expect(error).toHaveProperty(
+    'message',
+    expect.stringContaining('no longer serves this account for fixture-a'),
+  )
+  expect(error).not.toHaveProperty(
+    'message',
+    expect.stringContaining('Claustrum route is disabled'),
+  )
+  expect(calls).toEqual([consumer.routingRows()[0].id])
+  expect([...draft.request.headers]).toEqual(
+    Object.entries(bearer('fixture-a')),
+  )
+  expect(vault.reads).toEqual(['a1'])
 })
 
 test('a wrong origin is refused before any vault read, and the refusal never sees a secret', async () => {
@@ -1013,9 +1041,21 @@ test('the served secret is redacted from error bodies, SSE error events and resp
     stream,
     new Response(
       `data: {"choices":[{"delta":{"content":"hi"}}]}\n\nevent: error\ndata: {"error":{"message":"leaked ${secret}"}}\n\n`,
-      { headers: { 'content-type': 'text/event-stream' } },
+      {
+        status: 200,
+        headers: {
+          'content-type': 'text/event-stream',
+          'x-echo': `kept before ${secret} kept after`,
+        },
+      },
     ),
   )
+  expect(events.status).toBe(200)
+  expect(events.headers.get('content-type')).toBe('text/event-stream')
+  const echoed = events.headers.get('x-echo')
+  expect(echoed).toContain('kept before ')
+  expect(echoed).toContain(' kept after')
+  expect(echoed).not.toContain(secret)
   const streamed = await events.text()
   expect(streamed).toContain('"content":"hi"')
   expect(streamed).not.toContain(secret)
@@ -1117,7 +1157,8 @@ test('a handshake to another origin, or for a provider without handshake origins
     'ws://fixture.invalid/v1/responses',
     'wss://fixture.invalid:444/v1/responses',
     'https://fixture.invalid/v1/responses',
-    'wss://user:pass@fixture.invalid/v1/responses',
+    'wss://fixture-user@fixture.invalid/v1/responses',
+    'wss://:fixture-pass@fixture.invalid/v1/responses',
   ])
     await expect(handshake(host, 'fixture-a', url)).rejects.toThrow(
       'the vault key for fixture-a is only sent over WebSocket to wss://fixture.invalid',
@@ -1157,35 +1198,39 @@ test('a handshake to another origin, or for a provider without handshake origins
   expect(vault.reads).toEqual([])
 })
 
-test('a handshake URL moved after the origin check is refused, and the key never enters the handshake', async () => {
-  const clock = phaseClock('moved handshake URL test')
-  const { host, vault } = await startServer({ table: socketTable, clock })
-  await login(host, 'fixture-a')
-  clock.mark('login')
-  // Another plugin's hook between the plugin's check and the installer.
-  const hooks = host.hooks.get('experimental.ws.handshake') ?? []
-  const draft = {
-    ...scope('fixture-a'),
-    url: socketURL,
-    headers: bearer('fixture-a') as Record<string, string>,
-  }
-  hooks.splice(1, 0, {
-    callback: ((moved: typeof draft) => {
-      moved.url = 'wss://elsewhere.invalid/v1/responses'
-    }) as never,
-    providerID: 'fixture-a',
-  })
-  await expect(
-    trigger(host, 'experimental.ws.handshake', draft),
-  ).rejects.toThrow('is only sent over WebSocket to wss://fixture.invalid')
-  clock.mark('refused handshake')
-  expect(draft.headers.authorization).toBe(
-    `Bearer ${placeholderSecret('fixture-a')}`,
-  )
-  // The read already happened for the URL that was checked.
-  expect(vault.reads).toEqual(['a1'])
-  clock.done()
-})
+test.each([
+  'wss://elsewhere.invalid/v1/responses',
+  'wss://fixture.invalid/different',
+])(
+  'a handshake URL changed to %s after the origin check is refused before the key enters the handshake',
+  async (url) => {
+    const clock = phaseClock('moved handshake URL test')
+    const { host, vault } = await startServer({ table: socketTable, clock })
+    await login(host, 'fixture-a')
+    clock.mark('login')
+    // Another plugin's hook between the plugin's check and the installer.
+    const hooks = host.hooks.get('experimental.ws.handshake') ?? []
+    const draft = {
+      ...scope('fixture-a'),
+      url: socketURL,
+      headers: bearer('fixture-a') as Record<string, string>,
+    }
+    hooks.splice(1, 0, {
+      callback: ((moved: typeof draft) => {
+        moved.url = url
+      }) as never,
+      providerID: 'fixture-a',
+    })
+    await expect(
+      trigger(host, 'experimental.ws.handshake', draft),
+    ).rejects.toThrow('is only sent over WebSocket to wss://fixture.invalid')
+    clock.mark('refused handshake')
+    expect(draft.headers).toEqual(bearer('fixture-a'))
+    // The read already happened for the URL that was checked.
+    expect(vault.reads).toEqual(['a1'])
+    clock.done()
+  },
+)
 
 test('WebSocket output markers exclude only envelope and error frames', () => {
   for (const type of [

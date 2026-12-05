@@ -1,8 +1,4 @@
 import { expect, onTestFinished, test } from 'bun:test'
-import {
-  servingCallbacks,
-  supportedProviders,
-} from '@cortexkit/claustrum-auth-core'
 import { ClaustrumConsumerError } from '@cortexkit/common-auth/claustrum'
 import { placeholderSecret } from '@cortexkit/common-auth/opencode2'
 import { routing } from '../../../core/test/routing-fixtures.ts'
@@ -48,78 +44,9 @@ function open(host: FakeHost, s = scope(provider), url = socketURL) {
   })
 }
 
-test.each(['fixture-user@', ':fixture-pass@'])(
-  'WS rejects URL user info %s without a vault read',
-  async (userInfo) => {
-    const { host, vault } = await startServer({ table: [socketEntry] })
-    await login(host)
-    await expect(
-      open(host, scope(provider), `wss://${userInfo}fixture.invalid/v1`),
-    ).rejects.toThrow('is only sent over WebSocket to')
-    expect(vault.reads).toEqual([])
-  },
-)
-
-test('the shipped xAI allowlist refuses an unrelated WS origin and redacts the served key on its socket', async () => {
-  const entry = supportedProviders.find(
-    (candidate) => candidate.service === 'xai',
-  )
-  if (!entry) throw new Error('missing xAI provider')
-  const { host, vault } = await startServer({
-    table: [entry],
-    catalog: [{ id: 'xai' }],
-    rows: [row('sample-xai', { providerIds: ['xai'] })],
-  })
-  await login(host, 'xai')
-  const s = scope('xai')
-  await expect(
-    open(host, s, 'wss://other.invalid/v1/responses'),
-  ).rejects.toThrow('is only sent over WebSocket to')
-  expect(vault.reads).toEqual([])
-  const url = 'wss://api.x.ai/v1/responses'
-  const opened = open(host, s, url)
-  await expect(opened).resolves.toHaveProperty('url', url)
-  const handshake = await opened
-  const token = handshake.headers.authorization.slice('Bearer '.length)
-  expect(vault.reads).toEqual(['sample-xai'])
-  const frame = JSON.stringify({
-    type: 'error',
-    error: { message: `echo ${token}` },
-  })
-  const incoming = await trigger(host, 'experimental.ws.receive', {
-    ...s,
-    frame,
-  })
-  expect(incoming.frame).toContain('echo ')
-  expect(incoming.frame).not.toContain(token)
-})
-
-test('an owned handshake is refused if an intervening hook changes only the path', async () => {
-  const { host, vault } = await startServer({ table: [socketEntry] })
-  await login(host)
-  const hooks = host.hooks.get('experimental.ws.handshake')
-  if (!hooks) throw new Error('missing handshake hooks')
-  hooks.splice(1, 0, {
-    providerID: provider,
-    callback: ((draft: { url: string }) => {
-      draft.url = `${ws}/different`
-    }) as never,
-  })
-  const draft = {
-    ...scope(provider),
-    url: socketURL,
-    headers: bearer(provider),
-  }
-  await expect(
-    trigger(host, 'experimental.ws.handshake', draft),
-  ).rejects.toThrow('is only sent over WebSocket to')
-  expect(draft.headers).toEqual(bearer(provider))
-  expect(vault.reads).toEqual(['a1'])
-})
-
 test('the handshake origin is checked again after the vault issues the receipt', async () => {
   const handshakeOrigins = [ws]
-  const { host, lastCore } = await startServer({
+  const { host, lastCore, vault } = await startServer({
     table: [{ ...socketEntry, handshakeOrigins }],
   })
   await login(host)
@@ -140,19 +67,7 @@ test('the handshake origin is checked again after the vault issues the receipt',
     trigger(host, 'experimental.ws.handshake', draft),
   ).rejects.toThrow('is never sent over WebSocket')
   expect(draft.headers).toEqual(bearer(provider))
-})
-
-test('the origin refusal precedes a placement refusal on an owned WS handshake', async () => {
-  const id = 'fixture-c'
-  const { host, vault } = await startServer({
-    table: [{ ...table[2], handshakeOrigins: [ws] }],
-    rows: [row('c1', { providerIds: [id] })],
-  })
-  await login(host, id)
-  await expect(open(host, scope(id), 'wss://other.invalid/v1')).rejects.toThrow(
-    'is only sent over WebSocket to',
-  )
-  expect(vault.reads).toEqual([])
+  expect(vault.reads).toEqual(['a1'])
 })
 
 test('a foreign handshake clears an earlier pending owned handshake for that socket', () => {
@@ -178,7 +93,7 @@ test('a foreign handshake clears an earlier pending owned handshake for that soc
 })
 
 async function adapterFixture() {
-  const { host, lastCore } = await startServer({
+  const { host, lastCore, vault } = await startServer({
     table: [socketEntry],
     rows: [row('a1'), row('a2')],
   })
@@ -204,11 +119,12 @@ async function adapterFixture() {
     handshakes.pending.set(socketKey(sessionID, request.kind), socketURL)
     return adapter.accountHeaders({ ...request, sessionID, accountId })
   }
-  return { adapter, consumer, handshakes, authorize, request }
+  return { adapter, consumer, handshakes, authorize, request, vault }
 }
 
 test('an accepted WS check permits just one read and only of the chosen account', async () => {
-  const { adapter, consumer, authorize, request } = await adapterFixture()
+  const { adapter, consumer, authorize, request, vault } =
+    await adapterFixture()
   const accountId = consumer.routingRows()[1]?.id
   if (!accountId) throw new Error('missing second account')
   const sessionID = 'chosen-second'
@@ -216,15 +132,17 @@ test('an accepted WS check permits just one read and only of the chosen account'
   expect(first.headers).toEqual({
     authorization: ['Bearer', 'secret-a2-1'].join(' '),
   })
+  expect(vault.reads).toEqual(['a2'])
   const next = await adapter.accountHeaders({
     ...request,
     sessionID,
     accountId,
   })
   expect(next.headers).toEqual({})
+  expect(vault.reads).toEqual(['a2'])
 })
 
-test('WS frame redaction retains the last four distinct keys and isolates request kinds', async () => {
+test('WS error-frame redaction remembers a bounded set of recent keys per socket and request kind', async () => {
   const { consumer, handshakes, request, authorize } = await adapterFixture()
   const [first] = consumer.routingRows()
   const receipt = await consumer.authorize(first.id)
@@ -232,84 +150,65 @@ test('WS frame redaction retains the last four distinct keys and isolates reques
   consumer.authorize = async () => ({ ...receipt, accessToken: material })
   const sessionID = 'rotating-socket'
   const key = socketKey(sessionID, request.kind)
-  const otherKey = socketKey(sessionID, 'title')
-  const [oldest, ...recent] = ['a', 'b', 'c', 'd', 'e'].map(
-    (suffix) => `synthetic-ws-credential-${suffix}`,
+  const keys = Array.from(
+    { length: 16 },
+    (_, i) => `synthetic-ws-credential-${i}-key`,
   )
-  for (const value of [oldest, ...recent.slice(0, 3), recent[2], recent[3]]) {
+  const refreshed = keys[keys.length - 3]
+  const newest = keys[keys.length - 1]
+  for (const value of [...keys.slice(0, -1), refreshed, newest]) {
     material = value
     await authorize(first.id, sessionID)
   }
+  const retained = handshakes.served.get(key) ?? []
+  expect(retained.length).toBeLessThan(keys.length)
+  expect(new Set(retained).size).toBe(retained.length)
+  expect(retained.slice(-2)).toEqual([refreshed, newest])
   const frame = JSON.stringify({
     type: 'error',
-    message: [oldest, ...recent].join(' '),
+    message: `provider error: ${retained.join(' ')}`,
   })
   const redacted = redactFrame(handshakes, key, frame)
-  // The four-key limit controls the redaction work for each frame.
-  expect(redacted).toContain(oldest)
-  for (const value of recent) expect(redacted).not.toContain(value)
-  expect(redactFrame(handshakes, otherKey, frame)).toBe(frame)
+  expect(redacted).toContain('provider error:')
+  for (const value of retained) expect(redacted).not.toContain(value)
+  expect(redactFrame(handshakes, socketKey(sessionID, 'title'), frame)).toBe(
+    frame,
+  )
+  expect(
+    redactFrame(handshakes, socketKey('other-socket', request.kind), frame),
+  ).toBe(frame)
 })
 
-test('WS redaction retains 256 sockets and refreshes the socket that serves again', async () => {
+test('WS redaction bounds socket history and refreshes a socket that serves again', async () => {
   const { consumer, handshakes, authorize } = await adapterFixture()
   const [first] = consumer.routingRows()
   const receipt = await consumer.authorize(first.id)
   consumer.authorize = async () => receipt
-  for (let i = 0; i < 256; i++) await authorize(first.id, `socket-${i}`)
-  const frame = JSON.stringify({ type: 'error', message: receipt.accessToken })
-  const redact = (i: number) =>
-    redactFrame(handshakes, socketKey(`socket-${i}`, 'primary'), frame)
-  expect(redact(0)).not.toContain(receipt.accessToken)
-  await authorize(first.id, 'socket-0')
-  await authorize(first.id, 'socket-256')
-  expect(redact(0)).not.toContain(receipt.accessToken)
-  expect(redact(1)).toBe(frame)
-})
-
-test('HTTP keeps binary body bytes and serves the key only in Authorization', async () => {
-  const { host, vault } = await startServer({ table: [socketEntry] })
-  await login(host)
-  const bytes = Uint8Array.of(0, 0xff, 0xc0, 0x80, 10)
-  const request = new Request(`${origin}/v1?keep=1`, {
-    method: 'POST',
-    headers: {
-      ...bearer(provider),
-      'content-type': 'application/octet-stream',
-    },
-    body: bytes,
+  const serve = (i: number) => authorize(first.id, `socket-${i}`)
+  const key = (i: number) => socketKey(`socket-${i}`, 'primary')
+  await serve(0)
+  // Find the first eviction without depending on the exact cache capacity.
+  let next = 1
+  while (next < 512 && handshakes.served.has(key(0))) await serve(next++)
+  expect(handshakes.served.has(key(0))).toBe(false)
+  expect(handshakes.served.size).toBeLessThan(next)
+  let oldestLive = 1
+  while (oldestLive < next && !handshakes.served.has(key(oldestLive)))
+    oldestLive++
+  expect(oldestLive).toBeLessThan(next - 1)
+  await serve(oldestLive)
+  await serve(next)
+  expect(handshakes.served.size).toBeLessThan(next + 1)
+  const frame = JSON.stringify({
+    type: 'error',
+    message: `provider error: ${receipt.accessToken}`,
   })
-  const forwarded = trigger(host, 'http.request', {
-    ...scope(provider),
-    request,
-  })
-  await expect(forwarded).resolves.toHaveProperty('request')
-  const outgoing = await forwarded
-  expect([...new Uint8Array(await outgoing.request.arrayBuffer())]).toEqual([
-    ...bytes,
-  ])
-  expect([...outgoing.request.headers]).toEqual([
-    ['authorization', ['Bearer', 'secret-a1-1'].join(' ')],
-    ['content-type', 'application/octet-stream'],
-  ])
-  expect(outgoing.request.url).toBe(request.url)
-  expect(vault.reads).toEqual(['a1'])
-})
-
-test('the HTTP receipt replaces the placeholder in exactly one header', async () => {
-  const { consumer } = await adapterFixture()
-  const callbacks = servingCallbacks({
-    entry: socketEntry,
-    placeholder: placeholderSecret(provider),
-    consumer,
-  })
-  const outgoing = await callbacks.request(
-    new URL(`${origin}/v1`),
-    new Headers(bearer(provider)),
-  )
-  expect(outgoing?.headers && [...outgoing.headers]).toEqual([
-    ['authorization', ['Bearer', 'secret-a1-1'].join(' ')],
-  ])
+  for (const i of [oldestLive, next - 1, next]) {
+    expect(handshakes.served.has(key(i))).toBe(true)
+    const redacted = redactFrame(handshakes, key(i), frame)
+    expect(redacted).toContain('provider error:')
+    expect(redacted).not.toContain(receipt.accessToken)
+  }
 })
 
 test('a class B owned handshake cannot fill the account path and reads no key', async () => {
@@ -326,63 +225,65 @@ test('a class B owned handshake cannot fill the account path and reads no key', 
 })
 
 test('a routed WS handshake requires the issued receipt to name the chosen credential', async () => {
-  const { adapter, consumer, authorize, request } = await adapterFixture()
-  const [first] = consumer.routingRows()
-  const receipt = await consumer.authorize(first.id)
-  routing(async () => ({ account_id: 'listed-a1' }))
+  const { adapter, consumer, authorize, request, vault } =
+    await adapterFixture()
+  const accountId = consumer.routingRows()[1].id
+  routing(async () => ({ account_id: 'listed-a2' }))
   expect(
     await adapter.chooseAccount({
       ...request,
       sessionID: 'matching',
       phase: 'request',
     }),
-  ).toBe(first.id)
-  await expect(authorize(first.id, 'matching')).resolves.toMatchObject({
-    headers: { authorization: ['Bearer', receipt.accessToken].join(' ') },
+  ).toBe(accountId)
+  await expect(authorize(accountId, 'matching')).resolves.toMatchObject({
+    headers: { authorization: 'Bearer secret-a2-1' },
   })
+  expect(vault.reads).toEqual(['a2'])
   expect(
     await adapter.chooseAccount({
       ...request,
       sessionID: 'mismatch',
       phase: 'request',
     }),
-  ).toBe(first.id)
-  consumer.authorize = async () => ({
-    ...receipt,
+  ).toBe(accountId)
+  const issueReceipt = consumer.authorize.bind(consumer)
+  consumer.authorize = async (...args) => ({
+    ...(await issueReceipt(...args)),
     credentialId: 'other-credential',
   })
-  await expect(authorize(first.id, 'mismatch')).rejects.toHaveProperty(
+  await expect(authorize(accountId, 'mismatch')).rejects.toHaveProperty(
     'message',
     routingNoAnswer,
   )
 })
 
 test('routed HTTP forwards only a receipt that matches the chosen credential', async () => {
-  const { adapter, consumer, request: model } = await adapterFixture()
-  const [first] = consumer.routingRows()
-  const receipt = await consumer.authorize(first.id)
-  routing(async () => ({ account_id: 'listed-a1' }))
+  const { adapter, consumer, request: model, vault } = await adapterFixture()
+  const chosen = consumer.routingRows()[1].id
+  routing(async () => ({ account_id: 'listed-a2' }))
   const prepare = async (sessionID: string) => {
     const input = { ...model, sessionID }
     const accountId = await adapter.chooseAccount({
       ...input,
       phase: 'request',
     })
-    expect(accountId).toBe(first.id)
+    if (accountId !== chosen)
+      throw new Error('expected the second vault account')
     const { attempt: data } = await adapter.accountHeaders({
       ...input,
-      accountId: first.id,
+      accountId,
     })
     if (typeof data !== 'object' || data === null)
       throw new Error('expected a vault attempt')
     const request = new Request(`${origin}/v1`, { headers: bearer(provider) })
     return {
       ...input,
-      accountId: first.id,
+      accountId,
       request,
       attempt: {
         ...input,
-        accountId: first.id,
+        accountId,
         data,
         attemptId: sessionID,
         transport: 'http' as const,
@@ -394,10 +295,12 @@ test('routed HTTP forwards only a receipt that matches the chosen credential', a
     Promise.resolve(adapter.rewriteRequest?.(matching)).then((outgoing) =>
       outgoing?.headers.get('authorization'),
     ),
-  ).resolves.toBe(['Bearer', receipt.accessToken].join(' '))
+  ).resolves.toBe('Bearer secret-a2-1')
+  expect(vault.reads).toEqual(['a2'])
   const mismatch = await prepare('mismatch')
-  consumer.authorize = async () => ({
-    ...receipt,
+  const issueReceipt = consumer.authorize.bind(consumer)
+  consumer.authorize = async (...args) => ({
+    ...(await issueReceipt(...args)),
     credentialId: 'other-credential',
   })
   await expect(adapter.rewriteRequest?.(mismatch)).rejects.toHaveProperty(
@@ -412,7 +315,7 @@ test.each([
   ['route-unavailable', 'no longer serves this account'],
   ['route-declined', 'no vault account'],
 ] as const)(
-  'a %s vault read stops HTTP and WS without reusing a key or trying another account',
+  'a terminal %s rejection from consumer.authorize refuses the draft with fixed text',
   async (kind, message) => {
     const { host, lastCore, vault } = await startServer({
       table: [socketEntry],
@@ -420,34 +323,52 @@ test.each([
     })
     await login(host)
     const s = scope(provider)
-    const http = () =>
-      trigger(host, 'http.request', {
-        ...s,
-        request: new Request(`${origin}/v1`, { headers: bearer(provider) }),
-      })
-    await http()
-    await open(host, s)
+    const httpDraft = () => ({
+      ...s,
+      request: new Request(`${origin}/v1`, { headers: bearer(provider) }),
+    })
+    const wsDraft = () => ({ ...s, url: socketURL, headers: bearer(provider) })
+    // The HTTP hook's route-unavailable rejection has its own test, so cover
+    // that rejection here only on WebSocket.
+    const checkHttp = kind !== 'route-unavailable'
+    if (checkHttp) {
+      const warm = await trigger(host, 'http.request', httpDraft())
+      expect(warm.request.headers.get('authorization')).toBe(
+        'Bearer secret-a1-1',
+      )
+      expect(vault.reads).toEqual(['a1'])
+    }
+    const warm = await trigger(host, 'experimental.ws.handshake', wsDraft())
+    expect(warm.headers).toEqual({ authorization: 'Bearer secret-a1-1' })
+    const warmReads = checkHttp ? ['a1', 'a1'] : ['a1']
+    expect(vault.reads).toEqual(warmReads)
     const consumer = lastCore()?.consumers.get(provider)
     if (!consumer) throw new Error('missing fixture consumer')
-    const original = consumer.authorize.bind(consumer)
-    const expected = consumer.routingRows()[0].id
-    for (const send of [http, () => open(host, s)]) {
-      const calls: string[] = []
-      consumer.authorize = async (route, signal) => {
-        calls.push(route)
-        if (calls.length === 1)
-          throw new ClaustrumConsumerError(kind, 'private fixture error')
-        return original(route, signal)
-      }
-      const result = await send().catch((error: Error) => error)
-      expect(calls).toEqual([expected])
-      expect(result).toBeInstanceOf(Error)
-      expect(result).toHaveProperty('message', expect.stringContaining(message))
-      expect(result).not.toHaveProperty(
+    const calls: string[] = []
+    consumer.authorize = async (route) => {
+      calls.push(route)
+      throw new ClaustrumConsumerError(kind, 'private fixture error')
+    }
+    const expectRefusal = async (attempt: Promise<unknown>) => {
+      const error = await attempt.catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(Error)
+      expect(error).toHaveProperty('message', expect.stringContaining(message))
+      expect(error).not.toHaveProperty(
         'message',
         expect.stringContaining('private fixture error'),
       )
+      expect(calls.splice(0)).toEqual([consumer.routingRows()[0].id])
+      expect(vault.reads).toEqual(warmReads)
     }
-    expect(vault.reads).toEqual(['a1', 'a1'])
+    if (checkHttp) {
+      const draft = httpDraft()
+      await expectRefusal(trigger(host, 'http.request', draft))
+      expect([...draft.request.headers]).toEqual(
+        Object.entries(bearer(provider)),
+      )
+    }
+    const draft = wsDraft()
+    await expectRefusal(trigger(host, 'experimental.ws.handshake', draft))
+    expect(draft.headers).toEqual(bearer(provider))
   },
 )

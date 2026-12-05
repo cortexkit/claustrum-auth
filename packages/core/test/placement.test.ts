@@ -1,11 +1,9 @@
 import { expect, test } from 'bun:test'
 import {
   checkHandshakeOrigin,
-  checkOrigin,
   checkPlacement,
   createFetch,
   fixtureEntries,
-  redactResponse,
   servingCallbacks,
   supportedProviders,
 } from '../test-entry.ts'
@@ -84,7 +82,8 @@ test('origin guard refuses scheme host port and credentials before vault reads o
     'https://other.invalid',
     'https://fixture.invalid:444',
     'wss://other.invalid',
-    'https://user:pass@fixture.invalid',
+    'https://fixture-user@fixture.invalid',
+    'https://:fixture-pass@fixture.invalid',
   ]) {
     await expect(fetch(url, { headers: bearer })).rejects.toMatchObject({
       code: 'origin-refused',
@@ -153,33 +152,12 @@ test('origin guard refuses scheme host port and credentials before vault reads o
   ])
 })
 
-test.each(['fixture-user@', ':fixture-pass@'])(
-  'HTTP rejects URL user info %s',
-  (userInfo) => {
-    expect(() =>
-      checkOrigin(
-        new URL(`https://${userInfo}fixture.invalid`),
-        fixtureEntries[0],
-      ),
-    ).toThrow('origin-refused')
-  },
-)
-
-test('HTTP origin does not authorize a handshake when the WS allowlist is absent', () => {
-  expect(() =>
-    checkHandshakeOrigin(new URL('https://fixture.invalid'), fixtureEntries[0]),
-  ).toThrow('origin-refused')
-})
-
-test('a served key is not echoed in response headers on success', async () => {
-  const material = 'synthetic-fixture-credential'
-  const response = new Response('ok', {
-    headers: { 'x-provider-note': `kept ${material}` },
-  })
-  const redacted = await redactResponse(response, [material])
-  expect(redacted.headers.get('x-provider-note')).toContain('kept ')
-  expect(redacted.headers.get('x-provider-note')).not.toContain(material)
-  expect(await redacted.text()).toBe('ok')
+test('an ordinary origin does not authorize a handshake when the WS allowlist is absent', () => {
+  const url = new URL('wss://fixture.invalid')
+  expect(fixtureEntries[0].origins).toContain(url.origin)
+  expect(() => checkHandshakeOrigin(url, fixtureEntries[0])).toThrow(
+    'origin-refused',
+  )
 })
 
 test('class C and D requests get zero vault reads even with a bearer placeholder', async () => {
