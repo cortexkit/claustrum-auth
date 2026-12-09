@@ -3,6 +3,7 @@ import { BillingAttempt, observeBillingResponse } from '../src/billing.ts'
 import { routedCompletion } from '../src/routing.ts'
 import { createFetch, fixtureEntries } from '../test-entry.ts'
 import { bearer, harness, placeholder, row } from './fakes.ts'
+import { testTiming, withTestTiming } from './phase-timing.ts'
 import { installRoutingAccessor } from './routing-accessor-fixture.ts'
 import { routing } from './routing-fixtures.ts'
 
@@ -243,56 +244,63 @@ for (const host of ['opencode1', 'pi'] as const) {
     }
   })
 
-  test(`routing ${host}: absent accessor and subscription rows add no completion observation`, async () => {
-    for (const subscription of [false, true]) {
-      const h = await harness(
-        [
-          row(
-            'key',
-            subscription
-              ? {
-                  credentialType: 'oauth',
-                  authMethod: 'oauth',
-                  refreshAdapter: 'fixture-a',
-                }
-              : {},
+  for (const subscription of [false, true]) {
+    const scenario = subscription ? 'subscription rows' : 'an absent accessor'
+    const name = `routing ${host}: no completion observation with ${scenario}`
+    test(name, () =>
+      withTestTiming(name, async () => {
+        const timing = testTiming()
+        const h = await timing.phase('fixture setup', () =>
+          harness(
+            [
+              row(
+                'key',
+                subscription
+                  ? {
+                      credentialType: 'oauth',
+                      authMethod: 'oauth',
+                      refreshAdapter: 'fixture-a',
+                    }
+                  : {},
+              ),
+            ],
+            host,
           ),
-        ],
-        host,
-      )
-      const { calls, reports } = routing(async () => {
-        throw new Error('must not ask routing')
-      })
-      if (!subscription) installRoutingAccessor()
-      const original = new Response('{"ok":true}')
-      expect(
-        observeBillingResponse(
-          undefined,
-          original,
-          routedCompletion(undefined, 'session', original),
-        ),
-      ).toBe(original)
-      const serve = createFetch({
-        entry: fixtureEntries[0],
-        placeholder,
-        consumer: h.consumer,
-        host,
-        routing: {
-          sessionId: 'session',
-          provider: 'fixture-a',
-          modelId: 'model',
-        },
-        fetch: async () => original,
-      })
-      const response = await serve('https://fixture.invalid', {
-        headers: bearer,
-      })
-      expect(response.bodyUsed).toBe(false)
-      await response.text()
-      expect(calls).toEqual([])
-      expect(reports).toEqual([])
-    }
-  })
+        )
+        const { calls, reports } = routing(async () => {
+          throw new Error('must not ask routing')
+        })
+        if (!subscription) installRoutingAccessor()
+        const original = new Response('{"ok":true}')
+        expect(
+          observeBillingResponse(
+            undefined,
+            original,
+            routedCompletion(undefined, 'session', original),
+          ),
+        ).toBe(original)
+        const serve = createFetch({
+          entry: fixtureEntries[0],
+          placeholder,
+          consumer: h.consumer,
+          host,
+          routing: {
+            sessionId: 'session',
+            provider: 'fixture-a',
+            modelId: 'model',
+          },
+          fetch: async () => original,
+        })
+        const response = await timing.phase('request', () =>
+          serve('https://fixture.invalid', { headers: bearer }),
+        )
+        expect(response.bodyUsed).toBe(false)
+        await timing.phase('response body', () => response.text())
+        expect(calls).toEqual([])
+        expect(reports).toEqual([])
+      }),
+    )
+  }
 
   test(`routing ${host}: a throwing or pending report accessor cannot hold up the reply`, async () => {
     for (const throws of [false, true]) {

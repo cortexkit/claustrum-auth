@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { createFetch, fixtureEntries } from '../test-entry.ts'
 import { bearer, harness, placeholder, row } from './fakes.ts'
+import { testTiming, withTestTiming } from './phase-timing.ts'
 import { installRoutingAccessor } from './routing-accessor-fixture.ts'
 import { routing } from './routing-fixtures.ts'
 
@@ -332,57 +333,79 @@ for (const host of ['opencode1', 'pi'] as const) {
   })
 }
 
-test('routing reports only qualifying balance refusals with vault identities and provider codes', async () => {
-  for (const [service, status, body, code] of [
-    ['deepseek', 402, '{}', 'http_402'],
-    ['deepseek', 402, '{"error":{"code":"request_failed"}}', 'http_402'],
-    [
-      'openrouter',
-      402,
-      '{"error":{"metadata":{"limit_source":"openrouter_credits"}}}',
-      'openrouter_credits',
-    ],
-    [
-      'openrouter',
-      402,
-      '{"error":{"metadata":{"limit_source":"key_limit"}}}',
-      undefined,
-    ],
-    [
-      'openrouter',
-      402,
-      '{"error":{"metadata":{"limit_source":"openrouter_credits","reason":"weight_exceeds_budget"}}}',
-      undefined,
-    ],
-    ['deepseek', 401, '{}', undefined],
-    ['deepseek', 403, '{}', undefined],
-    ['deepseek', 429, '{}', undefined],
-  ] as const) {
-    const h = await harness([row('a', { accountId: undefined }), row('b')])
-    const { reports } = routing(async (call) =>
-      call === 1
-        ? { account_id: 'a' }
-        : { refused: { code: 'account_selection_final' } },
-    )
-    const serve = createFetch({
-      entry: { ...fixtureEntries[0], service },
-      placeholder,
-      consumer: h.consumer,
-      routing: { sessionId: 'session', provider: service, modelId: 'model' },
-      fetch: async () => new Response(body, { status }),
-    })
-    await serve('https://fixture.invalid', { headers: bearer }).catch(() => {})
-    expect(reports).toEqual(
-      code
-        ? [
-            {
-              account_id: 'a',
-              credential_id: 'a',
-              outcome: 'credential_refused',
-              provider_code: code,
-            },
-          ]
-        : [],
-    )
-  }
-})
+for (const [scenario, service, status, body, code] of [
+  ['bare 402', 'deepseek', 402, '{}', 'http_402'],
+  [
+    '402 request_failed',
+    'deepseek',
+    402,
+    '{"error":{"code":"request_failed"}}',
+    'http_402',
+  ],
+  [
+    '402 credits exhausted',
+    'openrouter',
+    402,
+    '{"error":{"metadata":{"limit_source":"openrouter_credits"}}}',
+    'openrouter_credits',
+  ],
+  [
+    '402 key_limit',
+    'openrouter',
+    402,
+    '{"error":{"metadata":{"limit_source":"key_limit"}}}',
+    undefined,
+  ],
+  [
+    '402 weight_exceeds_budget',
+    'openrouter',
+    402,
+    '{"error":{"metadata":{"limit_source":"openrouter_credits","reason":"weight_exceeds_budget"}}}',
+    undefined,
+  ],
+  ['401', 'deepseek', 401, '{}', undefined],
+  ['403', 'deepseek', 403, '{}', undefined],
+  ['429', 'deepseek', 429, '{}', undefined],
+] as const) {
+  const name = `routing balance refusals: ${service} ${scenario}`
+  test(name, () =>
+    withTestTiming(name, async () => {
+      const timing = testTiming()
+      const h = await timing.phase('fixture setup', () =>
+        harness([row('a', { accountId: undefined }), row('b')]),
+      )
+      const { reports } = routing(async (call) =>
+        call === 1
+          ? { account_id: 'a' }
+          : { refused: { code: 'account_selection_final' } },
+      )
+      let sends = 0
+      const serve = createFetch({
+        entry: { ...fixtureEntries[0], service },
+        placeholder,
+        consumer: h.consumer,
+        routing: { sessionId: 'session', provider: service, modelId: 'model' },
+        fetch: async () => {
+          sends++
+          return new Response(body, { status })
+        },
+      })
+      await timing.phase('request', () =>
+        serve('https://fixture.invalid', { headers: bearer }).catch(() => {}),
+      )
+      expect(sends).toBe(1)
+      expect(reports).toEqual(
+        code
+          ? [
+              {
+                account_id: 'a',
+                credential_id: 'a',
+                outcome: 'credential_refused',
+                provider_code: code,
+              },
+            ]
+          : [],
+      )
+    }),
+  )
+}
