@@ -81,16 +81,25 @@ test('opencode-zen gets no login method on OpenCode 2 even when the host knows i
     expect(host.methods.has(`${id}:${vaultMethodId}`)).toBe(true)
 })
 
+// First sign-in saves one private roster file per listed provider (about
+// 80 ms per roster commit on Windows). Use only the shipped entry under test
+// and check the hub's member count rather than elapsed time.
+// The phase clock reports progress for runs that take longer than 4 s.
 test('xai is served into its WebSocket handshake to wss://api.x.ai only, and a lookalike handshake origin is refused before the read', async () => {
+  const clock = phaseClock('xai WebSocket handshake test')
   const xai = supportedProviders.find((entry) => entry.service === 'xai')
   if (!xai) throw new Error('missing xai entry')
+  const table = [xai]
   const vaultRow = vaultRowFor(xai)
-  const { host, vault } = await startServer({
+  const { host, vault, lastCore } = await startServer({
     rows: [vaultRow],
-    catalog: opencode2Catalog(supportedProviders),
-    table: supportedProviders,
+    catalog: opencode2Catalog(table),
+    table,
+    clock,
   })
   await login(host, 'xai')
+  clock.mark('login')
+  expect(lastCore()?.consumers.size).toBe(1)
   const handshake = (url: string) =>
     trigger(host, 'experimental.ws.handshake', {
       ...scope('xai'),
@@ -98,6 +107,7 @@ test('xai is served into its WebSocket handshake to wss://api.x.ai only, and a l
       headers: { ...bearer('xai') },
     })
   const served = await handshake('wss://api.x.ai/v1/responses')
+  clock.mark('served handshake')
   expect(served.headers.authorization).toBe(`Bearer secret-${vaultRow.id}-1`)
   expect(vault.reads).toEqual([vaultRow.id])
   for (const lookalike of [
@@ -109,19 +119,13 @@ test('xai is served into its WebSocket handshake to wss://api.x.ai only, and a l
     await expect(handshake(lookalike)).rejects.toThrow(
       'is only sent over WebSocket to wss://api.x.ai',
     )
+  clock.mark('lookalike handshakes')
   expect(vault.reads).toEqual([vaultRow.id])
+  clock.done()
 })
 
-// One test per provider: each starts a server that writes owner-only files,
-// and a single loop over every provider ran past Bun's 5 s default on
-// Windows. A failure now also names the provider that broke.
-//
-// Each test's own work is the first sign-in, where the hub commits one
-// owner-only roster per listed provider (12 for the shipped table). Measured
-// on a Windows Server 2022 build machine: about 1 s per test, 0.9 s of it
-// in that sign-in (about 80 ms per roster commit, against about 6 ms for one
-// private file write); GitHub's windows-latest once ran the xai test past
-// 5 s. The phase clock prints the phases of any run past 4 s.
+// Separate tests keep Bun's time budget per provider and name the provider
+// if an assertion fails.
 test.each(
   supportedProviders
     .filter((entry) => entry.hosts.opencode2)
@@ -138,10 +142,11 @@ test.each(
         accountId: `account-${entry.service}`,
       })
       const credential = vaultRow.id
-      const { host, vault } = await startServer({
+      const table = [entry]
+      const { host, vault, lastCore } = await startServer({
         rows: [vaultRow],
-        catalog: opencode2Catalog(supportedProviders),
-        table: supportedProviders,
+        catalog: opencode2Catalog(table),
+        table,
         clock,
       })
       expect(await login(host, provider)).toMatchObject({
@@ -149,6 +154,7 @@ test.each(
         access: placeholderSecret(provider),
       })
       clock.mark('login')
+      expect(lastCore()?.consumers.size).toBe(1)
       const request = new Request(new URL('/v1/chat/completions', origin), {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...bearer(provider) },
