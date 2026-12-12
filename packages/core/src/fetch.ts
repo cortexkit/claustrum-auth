@@ -21,6 +21,7 @@ import {
   redactResponse,
 } from './placement.js'
 import {
+  reportRoutedBackoff,
   reportRoutedBalance,
   routedCompletion,
   selectRoutedKey,
@@ -373,13 +374,21 @@ export function createFetch(options: FetchOptions): CoreFetch {
           ...initial.account,
           accountId: route,
         }
+        const observedAt = now()
+        if (response.status === 429)
+          reportRoutedBackoff(
+            routed,
+            options.routing?.sessionId,
+            response.headers,
+            observedAt,
+          )
         const parsed = await limitFromReply({
           account,
           service: options.entry.service,
           status: response.status,
           headers: response.headers,
           body: () => response.clone().text(),
-          now: now(),
+          now: observedAt,
         })
         const balance402 = parsed?.kind === 'payment-balance'
         await reportRoutedBalance(

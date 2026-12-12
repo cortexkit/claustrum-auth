@@ -5,6 +5,8 @@ import { testTiming, withTestTiming } from './phase-timing.ts'
 import { installRoutingAccessor } from './routing-accessor-fixture.ts'
 import { routing } from './routing-fixtures.ts'
 
+const backoffNow = Date.UTC(2026, 0, 1)
+
 for (const host of ['opencode1', 'pi'] as const) {
   test(`routing ${host}: OAuth-only subscriptions serve without asking routing`, async () => {
     const h = await harness(
@@ -333,6 +335,113 @@ for (const host of ['opencode1', 'pi'] as const) {
   })
 }
 
+test.each([
+  ['retry-after seconds', { 'retry-after': '900' }, 900_000],
+  [
+    'retry-after date',
+    { 'retry-after': 'Thu, 01 Jan 2026 00:01:00 GMT' },
+    60_000,
+  ],
+  [
+    'retry-after-ms takes precedence',
+    { 'retry-after-ms': '1200', 'retry-after': '900' },
+    1200,
+  ],
+  [
+    'invalid retry-after-ms',
+    { 'retry-after-ms': '-1', 'retry-after': '8' },
+    8000,
+  ],
+  ['no retry header', {}, 5000],
+  ['unusable retry header', { 'retry-after': 'not a date' }, 5000],
+] satisfies [string, Record<string, string>, number][])(
+  'routing pi reports a routed 429 once with %s',
+  async (_scenario, headers, delay) => {
+    const h = await harness([row('a'), row('b')], 'pi')
+    const { reports } = routing(async (call) => ({
+      account_id: call === 1 ? 'account-a' : 'account-b',
+    }))
+    const serve = createFetch({
+      entry: fixtureEntries[0],
+      placeholder,
+      consumer: h.consumer,
+      host: 'pi',
+      now: () => backoffNow,
+      routing: {
+        sessionId: 'session',
+        provider: 'fixture-a',
+        modelId: 'model',
+      },
+      fetch: async (request) =>
+        new Request(request).headers.get('authorization') ===
+        'Bearer secret-a-1'
+          ? new Response('limited', { status: 429, headers })
+          : new Response('forbidden', { status: 403, headers }),
+    })
+    const response = await serve('https://fixture.invalid', { headers: bearer })
+    expect(response.status).toBe(403)
+    expect(h.reads).toEqual(['a', 'b'])
+    expect(reports).toEqual([
+      {
+        kind: 'transient_backoff',
+        account_id: 'account-a',
+        credential_id: 'a',
+        retry_at_ms: backoffNow + delay,
+      },
+    ])
+  },
+)
+
+test.each([false, true])(
+  'routing pi does not report a 429 for a locally selected row (OAuth: %s)',
+  async (subscription) => {
+    const h = await harness(
+      ['a', 'b'].map((id) =>
+        row(
+          id,
+          subscription
+            ? {
+                credentialType: 'oauth',
+                authMethod: 'oauth',
+                refreshAdapter: 'fixture-a',
+              }
+            : {},
+        ),
+      ),
+      'pi',
+    )
+    const { calls, reports } = routing(async () => ({
+      account_id: 'account-a',
+    }))
+    if (!subscription) installRoutingAccessor(undefined)
+    let sends = 0
+    const serve = createFetch({
+      entry: fixtureEntries[0],
+      placeholder,
+      consumer: h.consumer,
+      host: 'pi',
+      now: () => backoffNow,
+      routing: {
+        sessionId: 'session',
+        provider: 'fixture-a',
+        modelId: 'model',
+      },
+      fetch: async () =>
+        ++sends === 1
+          ? new Response('limited', {
+              status: 429,
+              headers: { 'retry-after': '900' },
+            })
+          : new Response('done'),
+    })
+    const response = await serve('https://fixture.invalid', { headers: bearer })
+    expect(await response.text()).toBe('done')
+    expect(sends).toBe(2)
+    expect(calls).toEqual([])
+    expect(reports).toEqual([])
+  },
+)
+
 for (const [scenario, service, status, body, code] of [
   ['bare 402', 'deepseek', 402, '{}', 'http_402'],
   [
@@ -384,6 +493,7 @@ for (const [scenario, service, status, body, code] of [
         entry: { ...fixtureEntries[0], service },
         placeholder,
         consumer: h.consumer,
+        now: () => backoffNow,
         routing: { sessionId: 'session', provider: service, modelId: 'model' },
         fetch: async () => {
           sends++
@@ -404,7 +514,16 @@ for (const [scenario, service, status, body, code] of [
                 provider_code: code,
               },
             ]
-          : [],
+          : status === 429
+            ? [
+                {
+                  kind: 'transient_backoff',
+                  account_id: 'a',
+                  credential_id: 'a',
+                  retry_at_ms: backoffNow + 5000,
+                },
+              ]
+            : [],
       )
     }),
   )

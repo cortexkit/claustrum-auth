@@ -211,6 +211,7 @@ for (const host of ['opencode1', 'pi'] as const) {
   })
 
   test(`routing ${host}: non-2xx replies never report served and balance refusals are unchanged`, async () => {
+    const now = Date.UTC(2026, 0, 1)
     for (const status of [400, 401, 402, 403, 429, 500]) {
       const h = await harness([row('key', { accountId: undefined })], host)
       const { reports } = routing(async () => ({ account_id: 'key' }))
@@ -219,6 +220,7 @@ for (const host of ['opencode1', 'pi'] as const) {
         placeholder,
         consumer: h.consumer,
         host,
+        now: () => now,
         routing: {
           sessionId: 'session',
           provider: 'deepseek',
@@ -239,7 +241,16 @@ for (const host of ['opencode1', 'pi'] as const) {
                 provider_code: 'http_402',
               },
             ]
-          : [],
+          : status === 429
+            ? [
+                {
+                  kind: 'transient_backoff',
+                  account_id: 'key',
+                  credential_id: 'key',
+                  retry_at_ms: now + 5000,
+                },
+              ]
+            : [],
       )
     }
   })

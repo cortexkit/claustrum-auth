@@ -60,6 +60,7 @@ export {
 export type { RoutedKey } from './routing.js'
 export {
   hasVaultRoutingAccessor,
+  reportRoutedBackoff,
   reportRoutedBalance,
   routedCompletion,
   routingDeclinedText,

@@ -1,6 +1,7 @@
 import { expect, mock, test } from 'bun:test'
 import { placeholderSecret } from '@cortexkit/common-auth/opencode2'
 import { harness, row } from '../../../core/test/fakes.ts'
+import { installRoutingAccessor } from '../../../core/test/routing-accessor-fixture.ts'
 import {
   capacityRouting,
   routing,
@@ -18,6 +19,7 @@ const scope = {
   kind: 'primary' as const,
   agent: 'build',
 }
+const backoffNow = Date.UTC(2026, 0, 1)
 
 test('routing OC2 OAuth-only and mixed pools preserve subscription choice until an API-key attempt', async () => {
   for (const mixed of [false, true]) {
@@ -97,6 +99,7 @@ async function world(
     consumer: async () => h.consumer,
     rateLimitMarks: new Map(),
     routingWaitTimer,
+    now: () => backoffNow,
   })
   const send = async (
     input: Parameters<typeof adapter.chooseAccount>[0] = {
@@ -341,9 +344,8 @@ test.each([
     undefined,
   ],
   ['deepseek', 401, '{}', undefined],
-  ['deepseek', 429, '{}', undefined],
 ] as const)(
-  'routing OC2 balance reports once and never for auth rate limits or self-set caps (%s, HTTP %i, %s)',
+  'routing OC2 balance reports once and never for auth failures or self-set caps (%s, HTTP %i, %s)',
   async (service, status, body, code) => {
     const { send, adapter } = await world(service)
     const { reports } = routing(async () => ({ account_id: 'b' }))
@@ -367,6 +369,72 @@ test.each([
           ]
         : [],
     )
+  },
+)
+
+test.each([
+  ['retry-after seconds', { 'retry-after': '900' }, 900_000],
+  [
+    'retry-after date',
+    { 'retry-after': 'Thu, 01 Jan 2026 00:01:00 GMT' },
+    60_000,
+  ],
+  [
+    'retry-after-ms takes precedence',
+    { 'retry-after-ms': '1200', 'retry-after': '900' },
+    1200,
+  ],
+  ['no retry header', {}, 5000],
+] satisfies [string, Record<string, string>, number][])(
+  'routing OC2 reports a routed 429 once with %s',
+  async (_scenario, headers, delay) => {
+    const { send, adapter } = await world()
+    const reports: unknown[] = []
+    installRoutingAccessor(() => ({
+      accountFor: async () => ({ account_id: 'b' }),
+      report(payload: unknown) {
+        reports.push(payload)
+        return new Promise(() => {})
+      },
+    }))
+    const { attempt } = await send()
+    const body = mock(async () => 'limited')
+    for (let i = 0; i < 2; i++)
+      await adapter.limitFromResponse?.({
+        status: 429,
+        headers: new Headers(headers),
+        body,
+        attempt,
+      })
+    expect(body).not.toHaveBeenCalled()
+    expect(reports).toEqual([
+      {
+        kind: 'transient_backoff',
+        account_id: 'b',
+        credential_id: 'b',
+        retry_at_ms: backoffNow + delay,
+      },
+    ])
+  },
+)
+
+test.each([false, true])(
+  'routing OC2 does not report a 429 for a locally selected row (OAuth: %s)',
+  async (subscription) => {
+    const { send, adapter } = await world('fixture-a', subscription)
+    installRoutingAccessor(undefined)
+    const access = () => routing(async () => ({ account_id: 'b' }))
+    const before = subscription ? access() : undefined
+    const { attempt } = await send()
+    const { calls, reports } = before ?? access()
+    await adapter.limitFromResponse?.({
+      status: 429,
+      headers: new Headers({ 'retry-after': '900' }),
+      body: async () => 'limited',
+      attempt,
+    })
+    expect(calls).toEqual([])
+    expect(reports).toEqual([])
   },
 )
 
@@ -503,7 +571,16 @@ test.each([400, 401, 402, 403, 429, 500])(
               provider_code: 'http_402',
             },
           ]
-        : [],
+        : status === 429
+          ? [
+              {
+                kind: 'transient_backoff',
+                account_id: 'b',
+                credential_id: 'b',
+                retry_at_ms: backoffNow + 5000,
+              },
+            ]
+          : [],
     )
   },
 )

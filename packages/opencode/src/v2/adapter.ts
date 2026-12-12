@@ -18,6 +18,7 @@ import {
   type RoutedKey,
   redactError,
   redactResponse,
+  reportRoutedBackoff,
   reportRoutedBalance,
   routedCompletion,
   type ServingConsumer,
@@ -84,7 +85,7 @@ export interface VaultAttempt {
   billing?: BillingAttempt
   billingAttempt?: number
   routed?: RoutedKey
-  balanceReported?: boolean
+  routingRefusalReported?: boolean
 }
 
 /** Identifies a session's socket: the host keeps one per session and kind. */
@@ -734,15 +735,23 @@ export function createVaultAdapter(
     },
     async limitFromResponse({ status, headers, body, attempt }) {
       if (attempt.data?.localRefusal) return undefined
-      if (attempt.data?.routed && !attempt.data.balanceReported) {
-        attempt.data.balanceReported = true
-        await reportRoutedBalance(
-          attempt.data.routed,
-          attempt.sessionID,
-          options.entry.service,
-          status,
-          body ?? (async () => ''),
-        )
+      if (attempt.data?.routed && !attempt.data.routingRefusalReported) {
+        attempt.data.routingRefusalReported = true
+        if (status === 429)
+          reportRoutedBackoff(
+            attempt.data.routed,
+            attempt.sessionID,
+            headers,
+            now(),
+          )
+        else
+          await reportRoutedBalance(
+            attempt.data.routed,
+            attempt.sessionID,
+            options.entry.service,
+            status,
+            body ?? (async () => ''),
+          )
       }
       const parsed = await limitFromReply({
         account: attempt.data?.observation?.binding.account ?? {

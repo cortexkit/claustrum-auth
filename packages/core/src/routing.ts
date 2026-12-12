@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { resolveRetryAfter } from '@cortexkit/common-auth/limits'
 import {
   askRoutingUntilCapacity,
   reportRouting,
@@ -97,6 +98,45 @@ export async function reportRoutedBalance(
     outcome: 'credential_refused',
     providerCode,
   })
+}
+
+function retryTimestamp(resetAt: number | undefined): number | undefined {
+  if (resetAt === undefined) return undefined
+  // The wire takes whole milliseconds. Round up so an admission cannot retry early.
+  const timestamp = Math.ceil(resetAt)
+  return timestamp > 0 && Number.isSafeInteger(timestamp)
+    ? timestamp
+    : undefined
+}
+
+export function reportRoutedBackoff(
+  key: RoutedKey | undefined,
+  sessionId: string | undefined,
+  headers: Headers,
+  now: number,
+): void {
+  if (!key || !sessionId) return
+  try {
+    const rawMs = headers.get('retry-after-ms')?.trim()
+    const retryAfterMs =
+      rawMs && /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(rawMs)
+        ? retryTimestamp(now + Number(rawMs))
+        : undefined
+    const retryAtMs =
+      retryAfterMs ??
+      retryTimestamp(resolveRetryAfter(headers, now)?.resetAt) ??
+      now + 5000
+    // Common-auth sends without waiting and suppresses bridge failures.
+    reportRouting({
+      sessionId,
+      accountId: key.accountId,
+      credentialId: key.credentialId,
+      kind: 'transient_backoff',
+      retryAtMs,
+    })
+  } catch {
+    console.warn('claustrum-auth: routing backoff report failed')
+  }
 }
 
 export function routedCompletion(
