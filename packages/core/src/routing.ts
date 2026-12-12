@@ -45,6 +45,7 @@ export async function selectRoutedKey(
   excluded: ReadonlySet<string> = new Set(),
   nextRoute?: string,
   signal?: AbortSignal,
+  step?: 'main',
 ): Promise<RoutedKey | undefined> {
   if (!hasVaultRoutingAccessor()) return undefined
   const routes = consumer.routingRows()
@@ -71,7 +72,7 @@ export async function selectRoutedKey(
       accountId: row.accountIdentity ?? row.credentialId,
     }))
   const answer = await askRoutingUntilCapacity(
-    { sessionId, provider, modelId, candidates, requestId: randomUUID() },
+    { sessionId, provider, modelId, candidates, requestId: randomUUID(), step },
     { signal },
   )
   if (!answer) throw new ClaustrumAuthError('routing-no-answer')

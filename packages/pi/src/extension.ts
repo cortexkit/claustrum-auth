@@ -318,10 +318,12 @@ class PiRuntime {
       return streamSimple(model, context, options)
     const sessionId =
       options.sessionId ?? this.#ctx.sessionManager?.getSessionId()
-    const routing = {
+    const routing: Parameters<typeof createFetch>[0]['routing'] = {
       sessionId,
       provider: model.provider,
       modelId: model.id,
+      // Pi disables cache retention for compaction, summaries and helper calls.
+      step: options.cacheRetention !== 'none' ? 'main' : undefined,
     }
     const inner = (options.fetch ?? globalThis.fetch) as CoreFetch
     if (!hasBillingAccessor())

@@ -40,7 +40,12 @@ export interface FetchOptions extends ServingOptions {
   // case rules and config precedence. The check is repeated on every request.
   effectiveCredential?: () => boolean | Promise<boolean>
   billing?: (receipt: ClaustrumScopedAttempt) => BillingAttempt | undefined
-  routing?: { sessionId: string | undefined; provider: string; modelId: string }
+  routing?: {
+    sessionId: string | undefined
+    provider: string
+    modelId: string
+    step?: 'main'
+  }
 }
 
 async function bufferBody(request: Request): Promise<Uint8Array | undefined> {
@@ -228,6 +233,7 @@ export function createFetch(options: FetchOptions): CoreFetch {
           new Set([...tried, ...rejected]),
           nextRoute,
           signal,
+          options.routing?.step,
         )
         routedAttempt = routed !== undefined
         const routedId = routed?.routeId

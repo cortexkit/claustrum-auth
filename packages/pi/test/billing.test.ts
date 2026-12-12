@@ -1,5 +1,8 @@
 import { expect, test } from 'bun:test'
-import type { AssistantMessageEventStream } from '@earendil-works/pi-ai'
+import type {
+  AssistantMessageEventStream,
+  SimpleStreamOptions,
+} from '@earendil-works/pi-ai'
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -30,6 +33,7 @@ async function turn(
     second?: boolean
     refusal?: string
     signal?: AbortSignal
+    cacheRetention?: SimpleStreamOptions['cacheRetention']
   } = {},
 ) {
   const base = supportedProviders.find((row) => row.service === provider)
@@ -136,6 +140,7 @@ async function turn(
       {
         sessionId: 'pi-session',
         signal: routingExpectation.signal,
+        cacheRetention: routingExpectation.cacheRetention,
         apiKey: ownKey ? 'user-key' : placeholderKey(provider),
         fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
           requests++
@@ -245,6 +250,17 @@ test('Pi routing selection serves the second vault key rather than roster first'
   })
 })
 
+test('Pi routing marks main asks but omits the step when cache retention is none', async () => {
+  const { calls } = routing(async () => ({ account_id: 'account-1' }))
+  for (const cacheRetention of ['short', 'none'] as const)
+    await turn('deepseek', false, false, false, undefined, undefined, {
+      cacheRetention,
+    })
+  expect(calls).toHaveLength(2)
+  expect(calls[0]?.request).toHaveProperty('step', 'main')
+  expect(calls[1]?.request).not.toHaveProperty('step')
+})
+
 test('Pi routing waits for capacity and re-asks for the same attempt', async () => {
   const { calls, timing } = capacityRouting('account-2')
   await turn('deepseek', false, false, false, undefined, undefined, {
@@ -284,12 +300,17 @@ test('Pi routing refusal and no answer stop before the transport', async () => {
   }
 })
 
-test('Pi reroute bills both physical sends with different UUIDs and attempts', async () => {
-  let choices = 0
-  const { reports } = captureBilling(false, async () => ({
-    account_id: `account-${++choices}`,
-  }))
+test('Pi reroute retains the main step and bills both physical sends with different UUIDs and attempts', async () => {
+  const steps: unknown[] = []
+  const { reports } = captureBilling(
+    false,
+    async (request: { provider: string; step?: unknown }) => {
+      steps.push(request.step)
+      return { account_id: `account-${steps.length}` }
+    },
+  )
   await turn('deepseek', false, true)
+  expect(steps).toEqual(['main', 'main'])
   // The 429 on the first key also tells routing to back off that key.
   expect(
     reports.filter((report) => report.kind === 'transient_backoff'),

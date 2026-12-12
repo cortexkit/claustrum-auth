@@ -483,6 +483,7 @@ export function createVaultAdapter(
           excluded,
           selected?.account.accountId,
           routingSignal,
+          input.kind === 'primary' ? 'main' : undefined,
         )
         signal?.throwIfAborted()
         if (routed) {

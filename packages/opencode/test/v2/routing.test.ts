@@ -171,12 +171,12 @@ function routingClock() {
   }
 }
 
-test('routing OC2 selection serves routing key for primary titles and compaction; absent accessor preserves roster', async () => {
+test('routing OC2 marks only primary asks and preserves roster selection without an accessor', async () => {
   const { send, adapter, h } = await world()
   const first = await send()
   expect(first.sent?.headers.get('authorization')).toBe('Bearer secret-a-1')
   const { calls } = routing(async () => ({ account_id: 'b' }))
-  for (const kind of ['primary', 'title', 'compaction'] as const)
+  for (const kind of ['primary', 'title', 'compaction', 'generate'] as const)
     expect(
       await adapter.chooseAccount({ ...scope, kind, phase: 'request' }),
     ).toBe(
@@ -185,7 +185,10 @@ test('routing OC2 selection serves routing key for primary titles and compaction
   expect((await send()).sent?.headers.get('authorization')).toBe(
     'Bearer secret-b-1',
   )
-  expect(calls).toHaveLength(4)
+  expect(calls).toHaveLength(5)
+  expect(calls[0]?.request).toHaveProperty('step', 'main')
+  for (const { request } of calls.slice(1, 4))
+    expect(request).not.toHaveProperty('step')
 })
 
 test('routing OC2 waits for capacity and re-asks for the same attempt', async () => {
@@ -199,6 +202,7 @@ test('routing OC2 waits for capacity and re-asks for the same attempt', async ()
     expect.any(String),
     calls[0]?.request.request_id,
   ])
+  expect(calls.map(({ request }) => request.step)).toEqual(['main', 'main'])
   expect(timing.askedAgainAtMs).toBeGreaterThanOrEqual(timing.resetsAtMs)
   expect(clock.cancel).toHaveBeenCalledTimes(1)
 })
@@ -288,7 +292,12 @@ test('routing OC2 refusal and no answer authorize and send nothing', async () =>
   const { send, h } = await world()
   for (const [answer, text] of [
     [
-      { refused: { code: 'account_selection_final' } },
+      {
+        refused: {
+          code: 'account_selection_final',
+          routing_code: 'spend_limit',
+        },
+      },
       'Thalamus routing declined this request, so it was not sent.',
     ],
     [
@@ -324,6 +333,7 @@ test('routing OC2 retry excludes earlier keys and asks again', async () => {
   const ids = calls.map(({ request }) => request.request_id)
   expect(ids).toEqual([expect.any(String), expect.any(String)])
   expect(ids[0]).not.toBe(ids[1])
+  expect(calls.map(({ request }) => request.step)).toEqual(['main', 'main'])
 })
 
 // Each case writes and loads an on-disk roster. Give those writes a separate
