@@ -27,7 +27,7 @@
     },
     "packages/opencode": {
       "name": "@cortexkit/opencode-claustrum-auth",
-      "version": "0.5.5",
+      "version": "0.5.6",
       "bin": {
         "claustrum-auth": "./dist/setup-bin.js",
       },
@@ -51,7 +51,7 @@
     },
     "packages/pi": {
       "name": "@cortexkit/pi-claustrum-auth",
-      "version": "0.5.5",
+      "version": "0.5.6",
       "dependencies": {
         "@cortexkit/claustrum-client": "^0.24.0",
         "@cortexkit/common-auth": "^0.68.0",
