@@ -290,13 +290,23 @@ test('Pi reroute bills both physical sends with different UUIDs and attempts', a
     account_id: `account-${++choices}`,
   }))
   await turn('deepseek', false, true)
-  expect(reports).toHaveLength(3)
-  expect(reports[1]).toEqual({
+  // The 429 on the first key also tells routing to back off that key.
+  expect(
+    reports.filter((report) => report.kind === 'transient_backoff'),
+  ).toEqual([
+    expect.objectContaining({
+      account_id: 'account-1',
+      retry_at_ms: expect.any(Number),
+    }),
+  ])
+  const sent = reports.filter((report) => report.kind !== 'transient_backoff')
+  expect(sent).toHaveLength(3)
+  expect(sent[1]).toEqual({
     ...servedReport(),
     account_id: 'account-2',
     credential_id: 'apikey:deepseek:second',
   })
-  const billing = reports.filter((report) => report.kind === 'billing')
+  const billing = sent.filter((report) => report.kind === 'billing')
   expect(
     billing.map((report) => [report.attempt, report.status, report.outcome]),
   ).toEqual([

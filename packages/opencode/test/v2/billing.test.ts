@@ -268,15 +268,27 @@ test('a retry reports each physical send with a fresh attemptId', async () => {
   })
   await run.send()
   await (await run.response(chatResponse('deepseek'))).text()
-  expect(reports).toHaveLength(3)
-  expect(reports.map((report) => report.outcome)).toEqual([
+  // The 429 also tells routing to back off the key; billing still reports
+  // each physical send once.
+  const backoff = reports.filter(
+    (report) => report.kind === 'transient_backoff',
+  )
+  expect(backoff).toEqual([
+    expect.objectContaining({
+      account_id: 'account-1',
+      credential_id: 'apikey:deepseek',
+      retry_at_ms: expect.any(Number),
+    }),
+  ])
+  const sent = reports.filter((report) => report.kind !== 'transient_backoff')
+  expect(sent.map((report) => report.outcome)).toEqual([
     'failed',
     'completed',
     'served',
   ])
-  expect(reports[1]?.attempt).toBe(2)
-  expect(reports[0]?.attempt_id).not.toBe(reports[1]?.attempt_id)
-  expect(reports[2]).toEqual(servedReport())
+  expect(sent[1]?.attempt).toBe(2)
+  expect(sent[0]?.attempt_id).not.toBe(sent[1]?.attempt_id)
+  expect(sent[2]).toEqual(servedReport())
 })
 
 test('xAI WebSocket reports the completed Responses frame once', async () => {
