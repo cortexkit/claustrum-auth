@@ -40,7 +40,7 @@ import type {
   SimpleStreamOptions,
   TranscriptContext,
 } from '@earendil-works/pi-ai'
-import { streamSimple } from '@earendil-works/pi-ai/compat'
+import { getModels, streamSimple } from '@earendil-works/pi-ai/compat'
 import {
   type ExtensionAPI,
   type ExtensionContext,
@@ -676,13 +676,13 @@ async function startRuntime(
     const api = bearerApi(models)
     if (api) apis.set(provider, api)
   }
-  // A provider Pi has no catalog entry for joins the catalog when Pi's own
-  // provider it mirrors has models to copy. A registration of it that Pi
-  // still holds from an earlier session is replaced, not read back.
+  // Mirror the built-in Google catalog, not the live registry: an extension
+  // such as antigravity-auth can replace the live Google model list.
+  const googleModels = getModels('google')
   const mirrored = new Map<string, Model<Api>[]>()
   for (const entry of options.table ?? supportedProviders) {
     const provider = entry.hosts.pi
-    const models = mirroredModels(entry, [...byProvider.values()].flat())
+    const models = mirroredModels(entry, googleModels)
     if (!provider || !models.length) continue
     mirrored.set(provider, models)
     apis.set(provider, googleApi)

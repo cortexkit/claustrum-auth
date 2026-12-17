@@ -636,6 +636,8 @@ export interface PiOptions {
   production?: boolean
   /** Load this extension file instead of either bundle. */
   extension?: string
+  /** Extension files Pi loads before the plugin. */
+  extensionsBefore?: string[]
   /** More extension files Pi loads beside the plugin, in this order. */
   extensions?: string[]
   /** Answer consent dialogs with this; undefined leaves them unanswered. */
@@ -663,6 +665,7 @@ export async function startPi(options: PiOptions) {
       '--no-session',
       '--offline',
       '-ne',
+      ...(options.extensionsBefore ?? []).flatMap((file) => ['-e', file]),
       '-e',
       options.extension ??
         (options.production ? bundle.production : bundle.test),

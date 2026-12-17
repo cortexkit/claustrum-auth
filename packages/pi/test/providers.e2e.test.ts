@@ -283,6 +283,32 @@ describe.skipIf(!e2e)('live providers on the real Pi host', () => {
     expect(pi.output()).not.toContain(secret)
   })
 
+  test.each(['antigravity first', 'claustrum-auth first'])(
+    'google-platform mirrors built-in Gemini with %s',
+    async (order) => {
+      const { vault, launch } = await world(() => ({}))
+      vault.rows.push(row('apikey:google', 'google'))
+      const probe = path.join(import.meta.dir, 'antigravity-probe.ts')
+      const pi = await launch(
+        order === 'antigravity first'
+          ? { extensionsBefore: [probe] }
+          : { extensions: [probe] },
+      )
+      const google = (await pi.models()).filter((ref) =>
+        ref.startsWith('google/'),
+      )
+      expect(google).toEqual(['google/antigravity-fixture'])
+      expect(await pi.slash('/claustrum use google-platform')).toContain(
+        'google-platform now uses keys from the Claustrum vault',
+      )
+      const mirror = (await pi.models()).filter((ref) =>
+        ref.startsWith('google-platform/'),
+      )
+      expect(mirror).toContain('google-platform/gemini-2.5-flash')
+      expect(mirror).not.toContain('google-platform/antigravity-fixture')
+    },
+  )
+
   test('a models.json override to a lookalike origin is refused before the vault is read', async () => {
     // The override's base URL is the shipped provider's own scheme and host
     // with a port and another suffix: a different origin from the allowed one.

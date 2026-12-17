@@ -236,6 +236,7 @@ describe.skipIf(!e2e)(
       // antigravity-auth's own host provider; claustrum-auth adds
       // google-platform beside it instead.
       expect(ours).not.toContain('google')
+      expect(ours).toContain('google-platform')
       expect(vault.reads).toEqual(['apikey:cerebras'])
 
       // Every dedicated plugin loaded and registered its provider, and no
@@ -312,8 +313,11 @@ describe.skipIf(!e2e)(
         expect(file).toMatch(
           /\/(pi-enrollment(-state)?\.json|pi-activation\.json|pi-slots\/cerebras\.json|rosters\/pi\/[^/]+\/[a-z0-9-]+\.json)$/u,
         )
+      // Check exact provider ids: google-platform.json is our roster, not
+      // antigravity-auth's google.json.
+      const fileIds = own.map((file) => path.posix.basename(file, '.json'))
       for (const { provider } of dedicated)
-        expect(own.some((file) => file.includes(provider))).toBe(false)
+        expect(fileIds).not.toContain(provider)
       // In Pi's own auth.json, claustrum-auth's placeholder sits only in the
       // slot of the provider it serves.
       const auth = await readAuth(agent.authPath)
