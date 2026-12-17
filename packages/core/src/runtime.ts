@@ -2,6 +2,7 @@ import {
   type ClaustrumConsumer,
   ClaustrumDiscoveryHub,
   type ClaustrumDiscoveryHubOptions,
+  type VaultRosterFile,
 } from '@cortexkit/common-auth/claustrum'
 import { type AccountLimits, createAccountLimits } from './limits.js'
 import {
@@ -28,6 +29,7 @@ export function createCore(options: CoreOptions) {
 export function createCoreWithTable(
   options: CoreOptions,
   table: readonly ProviderEntry[],
+  onRoster?: (provider: string, roster: VaultRosterFile) => void,
 ) {
   const { facts, ...hubOptions } = options
   const entries = listedProviders(facts, table)
@@ -62,6 +64,7 @@ export function createCoreWithTable(
       provider,
       hub.member(provider, {
         onError: (error) => memberErrors.set(provider, error),
+        onRoster: onRoster && ((roster) => onRoster(provider, roster)),
       }),
     ]),
   )

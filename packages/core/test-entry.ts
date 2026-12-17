@@ -55,8 +55,12 @@ export const catalogEntries: readonly ProviderEntry[] = [
   },
 ]
 
-export function createTestCore(options: CoreOptions, table = fixtureEntries) {
-  if (!hasTestTiming()) return createCoreWithTable(options, table)
+export function createTestCore(
+  options: CoreOptions,
+  table = fixtureEntries,
+  onRoster?: Parameters<typeof createCoreWithTable>[2],
+) {
+  if (!hasTestTiming()) return createCoreWithTable(options, table, onRoster)
   const timing = testTiming()
   const connect = options.connect
   const core = createCoreWithTable(
@@ -82,6 +86,7 @@ export function createTestCore(options: CoreOptions, table = fixtureEntries) {
         }),
     },
     table,
+    onRoster,
   )
   const refresh = core.hub.refresh.bind(core.hub)
   core.hub.refresh = (...args) =>

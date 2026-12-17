@@ -241,6 +241,8 @@ const plugin = {
             connect: async () => client,
           },
           table,
+          (provider, roster) =>
+            log('roster-applied', { provider, rows: roster.rows.length }),
         )
         log('registered', {
           providers: core.entries.map((entry) => entry.hosts.opencode2),

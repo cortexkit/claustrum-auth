@@ -406,12 +406,16 @@ class Scenario {
    * returned but no `registered` entry could be read yet). A read right
    * after a login or turn must wait here instead of asserting at once.
    */
-  async waitForEvent(name: string, ms = 10_000): Promise<PluginEvent[]> {
+  async waitForEvent(
+    name: string,
+    matches: (entry: PluginEvent) => boolean = () => true,
+    ms = 10_000,
+  ): Promise<PluginEvent[]> {
     let lastError: unknown
     const deadline = Date.now() + ms
     for (;;) {
       try {
-        const found = this.events(name)
+        const found = this.events(name).filter(matches)
         if (found.length) return found
       } catch (error) {
         // The server may be mid-append, or Windows may refuse a live read
@@ -420,7 +424,7 @@ class Scenario {
       }
       if (Date.now() >= deadline)
         throw new Error(
-          `the plugin log never recorded event "${name}" within ${ms} ms` +
+          `the plugin log never recorded a matching "${name}" event within ${ms} ms` +
             (lastError === undefined
               ? ''
               : `: last read failed with ${String(lastError)}`),
@@ -1389,7 +1393,12 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
         // Rows vanish while owned: refused locally, nothing sent, the stored
         // placeholder stays.
         vault.rows = []
-        await Bun.sleep(7_000)
+        // The list count advances before the host installs the new roster.
+        // Wait for installation so the turn cannot select a removed row.
+        await run.waitForEvent(
+          'roster-applied',
+          (entry) => entry.provider === 'fixture-a' && entry.rows === 0,
+        )
         const quiet = run.mock.records.length
         const vanished = await run.turn('fixture-a')
         expect(vanished.output).toContain('no vault account for fixture-a')
