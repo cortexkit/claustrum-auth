@@ -313,8 +313,9 @@ describe.skipIf(!e2e)(
         expect(file).toMatch(
           /\/(pi-enrollment(-state)?\.json|pi-activation\.json|pi-slots\/cerebras\.json|rosters\/pi\/[^/]+\/[a-z0-9-]+\.json)$/u,
         )
-      // Check exact provider ids: google-platform.json is our roster, not
-      // antigravity-auth's google.json.
+      // Check exact provider ids: google-platform.json and
+      // anthropic-platform.json are our API-key rosters, not the sign-in
+      // plugins' google.json or anthropic.json.
       const fileIds = own.map((file) => path.posix.basename(file, '.json'))
       for (const { provider } of dedicated)
         expect(fileIds).not.toContain(provider)
