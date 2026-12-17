@@ -513,8 +513,9 @@ test('Pi first request waits for a slow first roster without delaying startup', 
       },
       async duringTurn(finished) {
         try {
-          await Promise.race([clock.scheduled, finished])
-          expect(clock.pending()).toBe(1)
+          // Both hosted readiness and the first request wait on the same list.
+          await Promise.race([until(() => clock.pending() === 2), finished])
+          expect(clock.pending()).toBe(2)
           clock.advance(1_999)
           gate.resolve()
         } finally {

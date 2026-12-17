@@ -20,7 +20,13 @@ export async function waitForFirstRoster(
   if (!consumer.snapshot || consumer.snapshot() || !consumer.refresh) return
   // Hub members share a coalesced refresh: joining discovery here does not
   // list once per request. An absent roster is not an empty account list.
-  const discovery = consumer.refresh()
+  await waitForRosterDiscovery(consumer.refresh(), signal)
+}
+
+export async function waitForRosterDiscovery(
+  discovery: Promise<unknown>,
+  signal?: AbortSignal,
+) {
   let cancel: (() => void) | undefined
   let abort: (() => void) | undefined
   try {

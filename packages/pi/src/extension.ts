@@ -23,6 +23,7 @@ import {
   transitionActivation,
   unsavedRosterCause,
   vaultMenuText,
+  waitForRosterDiscovery,
 } from '@cortexkit/claustrum-auth-core'
 import { resolveClaustrumConnectionPath } from '@cortexkit/claustrum-client'
 import {
@@ -95,6 +96,8 @@ interface Served {
   consumer: ClaustrumConsumer
   state: ActivationState
   registered?: 'available' | 'owned'
+  // An absent override leaves Pi's own catalog in place.
+  registeredModels?: string
   // The provider's models as Pi composed them while it was not owned.
   models: Model<Api>[]
   marks: Map<string, number>
@@ -180,7 +183,7 @@ class PiRuntime {
   #authority: () => Promise<Authority>
   #notLocal = false
   #syncing = false
-  #firstDiscovery: Promise<void> = Promise.resolve()
+  #modelsReady: boolean | undefined
   #timer: ReturnType<typeof setInterval> | undefined
   #latestRefusal = new Map<string, string>()
 
@@ -210,13 +213,25 @@ class PiRuntime {
   // through one queue, so ten providers never wait on each other for Pi's
   // auth.json lock and their order is deterministic.
   dispatch(served: Served, event: ActivationEvent) {
-    return this.queue.run(() => this.#handle(served, event))
+    return this.queue.run(async () => {
+      const { registered, registeredModels } = served
+      const result = await this.#handle(served, event)
+      // An unsuccessful activation can restore the old registration. Only
+      // the models left registered at the end of the transition matter to Pi.
+      const modelsChanged =
+        result.slotChanged ||
+        (!registered && !!served.registered) ||
+        registeredModels !== served.registeredModels
+      return { ...result, modelsChanged }
+    })
   }
 
   async #handle(served: Served, event: ActivationEvent) {
     const result = transitionActivation(served.state, event)
     served.state = result.state
-    for (const effect of result.effects) await this.#effect(served, effect)
+    let slotChanged = false
+    for (const effect of result.effects)
+      if (await this.#effect(served, effect)) slotChanged = true
     // Automatic refusals have no command to report them. Explicit activation
     // refusals are reported by use(), which has the command's context.
     if (result.refusal === 'consent-required' && event.type !== 'activate')
@@ -224,7 +239,7 @@ class PiRuntime {
         activationRefusals['consent-required'](served.provider),
         'error',
       )
-    return result
+    return { ...result, slotChanged }
   }
 
   async #effect(served: Served, effect: ActivationEffect) {
@@ -267,8 +282,11 @@ class PiRuntime {
           served.lastEnter = wrote ? 'incomplete' : 'failed'
           outcome = { success: false, wrote }
         }
-        await this.#handle(served, { type: 'entered', ...outcome })
-        return
+        const result = await this.#handle(served, {
+          type: 'entered',
+          ...outcome,
+        })
+        return outcome.wrote || result.slotChanged
       }
       case 'exit-slot': {
         try {
@@ -276,13 +294,13 @@ class PiRuntime {
         } catch {
           served.lastExit = undefined
         }
-        await this.#handle(served, {
+        const result = await this.#handle(served, {
           type: 'exited',
           success:
             served.lastExit === 'cleared' ||
             served.lastExit === 'nothing-to-do',
         })
-        return
+        return served.lastExit === 'cleared' || result.slotChanged
       }
     }
   }
@@ -315,6 +333,10 @@ class PiRuntime {
         this.#pi.unregisterProvider(served.provider),
       )
     const mirror = served.entry.mirror
+    const models =
+      mirror || form === 'owned'
+        ? ownedModels(served.models, served.api)
+        : undefined
     startupSync('pi-register', () =>
       this.#pi.registerProvider(served.provider, {
         api: served.api,
@@ -326,14 +348,17 @@ class PiRuntime {
           ? {
               name: mirror.name,
               baseUrl: mirror.piBaseURL ?? mirror.baseURL,
-              models: ownedModels(served.models, served.api),
             }
-          : form === 'owned'
-            ? { models: ownedModels(served.models, served.api) }
-            : {}),
+          : {}),
+        ...(models ? { models } : {}),
       }),
     )
+    const modelSet = models
+      ?.map((model) => JSON.stringify(model))
+      .sort()
+      .join('\n')
     served.registered = form
+    served.registeredModels = modelSet
   }
 
   stream(
@@ -452,29 +477,44 @@ class PiRuntime {
   async sync() {
     if (this.#syncing) return
     this.#syncing = true
+    let modelsChanged = false
     try {
       const authority = await this.#authority()
       if (authority !== 'unreadable') {
         const notLocal = authority !== 'local'
         if (notLocal !== this.#notLocal) {
           this.#notLocal = notLocal
-          for (const served of this.served.values())
-            await this.dispatch(served, {
+          for (const served of this.served.values()) {
+            const result = await this.dispatch(served, {
               type: 'authority',
               vaultOn: notLocal,
             })
+            if (result.modelsChanged) modelsChanged = true
+          }
         }
       }
       for (const served of this.served.values()) {
         const routable =
           (authority === 'host' || authority === 'vault') &&
           this.routable(served)
-        if (routable !== served.state.routable)
-          await this.dispatch(served, { type: 'discovery', routable })
+        if (routable !== served.state.routable) {
+          const result = await this.dispatch(served, {
+            type: 'discovery',
+            routable,
+          })
+          if (result.modelsChanged) modelsChanged = true
+        }
       }
     } finally {
       this.#syncing = false
+      if (this.#modelsReady && modelsChanged) this.#notifyModels('ready')
     }
+  }
+
+  #notifyModels(state: 'pending' | 'ready') {
+    try {
+      this.#ctx.ui.notify(`cortexkit:claustrum-auth:models-${state}:v1`, 'info')
+    } catch {}
   }
 
   async start(notLocal: boolean, hosted: boolean, syncIntervalMs: number) {
@@ -498,10 +538,31 @@ class PiRuntime {
       if (served.state.released)
         await this.dispatch(served, { type: 'release' })
     }
+    if (hosted) {
+      this.#modelsReady = false
+      this.#notifyModels('pending')
+    }
     this.#core.hub.start()
-    this.#firstDiscovery = this.#core.hub.refresh().catch(() => {})
-    void this.#firstDiscovery.then(() => this.sync()).catch(() => {})
+    const discovery = this.#core.hub.refresh().catch(() => {})
+    // The host must be able to read the current registry even if the vault
+    // never answers. Later syncs can pick up discovery if it finishes late.
+    const initial = hosted
+      ? waitForRosterDiscovery(discovery).catch(() => {})
+      : discovery
+    void initial
+      .then(async () => {
+        try {
+          await this.sync()
+        } finally {
+          if (hosted) {
+            this.#modelsReady = true
+            this.#notifyModels('ready')
+          }
+        }
+      })
+      .catch(() => {})
     this.#timer = setInterval(() => {
+      if (this.#modelsReady === false) return
       void this.sync().catch(() => {})
     }, syncIntervalMs)
     this.#timer.unref?.()
