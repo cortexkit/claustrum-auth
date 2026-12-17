@@ -334,6 +334,8 @@ class Scenario {
   }
 
   async waitForIntegration(provider: string, signal: AbortSignal) {
+    // The event stream needs a bootstrapped database, not just a listener.
+    await this.api('GET', '/api/credential')
     const catalog = new URL('/api/integration', this.serverURL)
     catalog.searchParams.set('location[directory]', this.project)
     const init = {
@@ -1450,6 +1452,8 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
     ]
     await scenario(rows, async (run) => {
       const { vault, mock } = run
+      // The CLI only looks up the integration once after waiting for plugins.
+      await run.waitForIntegration('fixture-a', AbortSignal.timeout(30_000))
       // The session starts on the user's own key (foreign). Its first call
       // gets a 429 with a wait long enough to switch the login to the vault
       // method meanwhile, so the host's retry of the same turn goes out
@@ -1560,6 +1564,7 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
       const reads = () => vault.reads.filter((id) => id.startsWith('x')).length
       const log: Record<string, unknown> = {}
 
+      await run.waitForIntegration('xai', AbortSignal.timeout(30_000))
       expect((await run.login('xai')).exit).toBe(0)
       expect(
         (await run.waitForEvent('registered')).at(-1)?.providers,
@@ -1757,6 +1762,8 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
         // goes to the second origin unchanged, and that origin's recorder
         // shows it. A vault key reaching it would be recorded the same way.
         await run.useKey('xai', 'user-key-own')
+        // Writing a credential doesn't load the plugin for the CLI's project.
+        await run.waitForIntegration('xai', AbortSignal.timeout(30_000))
         expect((await run.turn('xai')).exit).toBe(0)
         expect(
           run
