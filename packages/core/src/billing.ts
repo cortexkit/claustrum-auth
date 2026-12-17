@@ -8,6 +8,7 @@ import {
   sessionCachePolicy,
 } from '@cortexkit/common-auth/routing-accessor'
 import type { ProviderEntry } from './providers.js'
+import { routingProviderName } from './providers.js'
 
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -145,6 +146,13 @@ class ResponseCompletion {
           this.completed = true
       }
     }
+    // Gemini's generateContent chunks end with a candidate's finishReason.
+    if (Array.isArray(value.candidates)) {
+      for (const candidate of value.candidates) {
+        if (object(candidate) && typeof candidate.finishReason === 'string')
+          this.completed = true
+      }
+    }
   }
 
   bodyEnd(ended: boolean, status: number): boolean {
@@ -208,9 +216,22 @@ export class BillingAttempt extends ResponseCompletion {
           this.outputStarted = true
       }
     }
+    if (Array.isArray(value.candidates)) {
+      for (const candidate of value.candidates) {
+        if (
+          object(candidate) &&
+          object(candidate.content) &&
+          Array.isArray(candidate.content.parts) &&
+          candidate.content.parts.length > 0
+        )
+          this.outputStarted = true
+      }
+    }
     const response = object(value.response) ? value.response : value
     if (!this.pi && typeof response.id === 'string')
       this.responseId = response.id
+    else if (!this.pi && typeof response.responseId === 'string')
+      this.responseId = response.responseId
     const raw = rawBillingUsage(this.entry, response)
     if (raw?.opencode) {
       // OpenCode's own input excludes cache already; do not mix it with
@@ -265,7 +286,7 @@ export class BillingAttempt extends ResponseCompletion {
       ...(this.receipt.accountIdentity
         ? { accountId: this.receipt.accountIdentity }
         : {}),
-      provider: this.provider,
+      provider: routingProviderName(this.provider),
       model: this.model,
       outcome:
         this.failed || (status !== undefined && (status < 200 || status >= 300))

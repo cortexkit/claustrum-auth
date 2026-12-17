@@ -35,7 +35,10 @@ test.each(
         transport: async (input) => {
           const request = input as Request
           calls.push({
-            auth: request.headers.get('authorization'),
+            auth:
+              entry.placement === 'x-goog-api-key'
+                ? request.headers.get('x-goog-api-key')
+                : request.headers.get('authorization'),
             url: request.url,
           })
           return new Response('ok')
@@ -45,16 +48,21 @@ test.each(
         platform: 'linux',
       })
       const placeholder = placeholderFor(provider)
-      const url = new URL('/v1/chat/completions', origin).href
-      expect(
-        await (
-          await fetch(url, {
-            headers: { authorization: `Bearer ${placeholder}` },
-          })
-        ).text(),
-      ).toBe('ok')
+      // google-platform's driver sends Google's key header to Gemini's
+      // generateContent path; every other entry, a bearer to chat completions.
+      const google = entry.placement === 'x-goog-api-key'
+      const path = google
+        ? '/v1beta/models/m:streamGenerateContent'
+        : '/v1/chat/completions'
+      const owned: Record<string, string> = google
+        ? { 'x-goog-api-key': placeholder }
+        : { authorization: `Bearer ${placeholder}` }
+      const url = new URL(path, origin).href
+      expect(await (await fetch(url, { headers: owned })).text()).toBe('ok')
       expect(calls.at(-1)).toEqual({
-        auth: `Bearer secret-${credential}-1`,
+        auth: google
+          ? `secret-${credential}-1`
+          : `Bearer secret-${credential}-1`,
         url,
       })
       for (const lookalike of [
@@ -63,9 +71,7 @@ test.each(
         `http://${origin.hostname}`,
       ]) {
         await expect(
-          fetch(new URL('/v1/chat/completions', lookalike).href, {
-            headers: { authorization: `Bearer ${placeholder}` },
-          }),
+          fetch(new URL(path, lookalike).href, { headers: owned }),
         ).rejects.toMatchObject({
           name: 'ClaustrumRefusal',
           code: 'origin-refused',

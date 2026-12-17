@@ -53,9 +53,26 @@ import {
 } from './host.ts'
 import {
   type Behavior,
+  geminiSignature,
   type MockProvider,
   startMockProvider,
 } from './mock-provider.ts'
+
+/** Every model id the host lists under `provider`, wherever it sits. */
+function modelsOf(value: unknown, provider: string): string[] {
+  const found = new Set<string>()
+  const visit = (node: unknown) => {
+    if (Array.isArray(node)) for (const item of node) visit(item)
+    else if (node && typeof node === 'object') {
+      const record = node as Record<string, unknown>
+      if (record.providerID === provider && typeof record.id === 'string')
+        found.add(record.id)
+      for (const child of Object.values(record)) visit(child)
+    }
+  }
+  visit(value)
+  return [...found]
+}
 
 const ENABLED = process.env.CLAUSTRUM_AUTH_OPENCODE2_E2E === '1'
 const REUSE_CLI_DIR = process.env.CLAUSTRUM_AUTH_OPENCODE2_E2E_CLI_DIR
@@ -631,6 +648,98 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
             run.root,
             'billing.jsonl',
           )
+        },
+      },
+    )
+  })
+  test('google-platform: Gemini turns reach the stand-in Google origin with the vault key only in x-goog-api-key, and a tool call carries its thoughtSignature back', async () => {
+    await scenario(
+      [
+        { id: 'apikey:google', providerIds: ['google'] },
+        // A Google login belongs to antigravity-auth and is never read here.
+        {
+          id: 'oauth:antigravity',
+          providerIds: ['google'],
+          credentialType: 'oauth',
+          authMethod: 'antigravity',
+          refreshAdapter: 'antigravity',
+        },
+      ],
+      async (run) => {
+        expect((await run.login('google-platform')).exit).toBe(0)
+        expect(await run.credentials('google-platform')).toEqual([
+          expect.objectContaining({
+            type: 'oauth',
+            access: placeholderSecret('google-platform'),
+          }),
+        ])
+        // The plugin added google-platform with the host's own Google
+        // models, minus antigravity ones.
+        const listed = new URL('/api/model', run.serverURL)
+        listed.searchParams.set('location[directory]', run.project)
+        const models = modelsOf(
+          await run.api('GET', `${listed.pathname}${listed.search}`),
+          'google-platform',
+        )
+        console.log(`google-platform models: ${JSON.stringify(models)}`)
+        expect(models.length).toBeGreaterThan(0)
+        expect(models.filter((id) => id.startsWith('antigravity-'))).toEqual([])
+        // Interactions-only models are not mirrored: every copy is pinned to
+        // generateContent.
+        expect(models.filter((id) => id.startsWith('deep-research-'))).toEqual(
+          [],
+        )
+        const model =
+          models.find((id) => /^gemini-.*flash/u.test(id)) ??
+          models.find((id) => id.startsWith('gemini-')) ??
+          (models[0] as string)
+        const result = await run.cli('turn google-platform', [
+          'run',
+          '--server',
+          run.serverURL,
+          '--format',
+          'json',
+          '--model',
+          `google-platform/${model}`,
+          'List the txt files, then say done.',
+        ])
+        expect(result.exit).toBe(0)
+        const secret = run.vault.secret('apikey:google')
+        run.mustNotLeak(secret)
+        const gemini = run.wire({ path: /\/models\/[^/]+:\w+$/u })
+        for (const record of gemini) {
+          expect(record.server).toBe('mock')
+          expect(record.path).toStartWith('/v1beta/models/')
+          // Google's API reads a key from `?key=` too; none is ever sent.
+          expect(record.query ?? '').not.toMatch(/key|token/iu)
+          expect(record.authorization).toBeNull()
+          expect(
+            record.headers.filter(([, value]) => value.includes(secret)),
+          ).toEqual([['x-goog-api-key', secret]])
+          expect(JSON.stringify(record.headers)).not.toContain(
+            placeholderSecret('google-platform'),
+          )
+        }
+        // Two agent-loop sends: the tool call, then the turn after its
+        // result, which carries the host's copy of the signature back.
+        const primaries = gemini.filter((record) => record.kind === 'primary')
+        expect(primaries).toHaveLength(2)
+        expect(primaries[0]?.path).toMatch(
+          /^\/v1beta\/models\/[^/]+:streamGenerateContent$/u,
+        )
+        expect(primaries[0]?.body).not.toContain(geminiSignature)
+        expect(primaries[1]?.body).toContain('functionResponse')
+        expect(primaries[1]?.body).toContain(
+          `"thoughtSignature":"${geminiSignature}"`,
+        )
+        expect(new Set(run.vault.reads)).toEqual(new Set(['apikey:google']))
+        expect(run.wire({ path: /interactions/u })).toEqual([])
+        expect(run.wire({ server: 'other' })).toEqual([])
+      },
+      {
+        beforeStart: async (run) => {
+          run.env.CLAUSTRUM_AUTH_E2E_GOOGLE = '1'
+          writeFileSync(path.join(run.project, 'notes.txt'), 'notes\n')
         },
       },
     )

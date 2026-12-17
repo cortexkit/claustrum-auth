@@ -16,10 +16,12 @@ its own proof on each host), the plugin registers:
   provider.
 
 Both are registered whether or not the vault answers, so a provider can be
-activated once the vault is reachable, without a restart. The plugin never
-adds a provider to the host's catalog, and it never touches a provider that
-belongs to a dedicated plugin (`openai`, `anthropic`, `google` and the rest
-of the reserved list).
+activated once the vault is reachable, without a restart. The plugin adds
+one provider to the host's catalog, `google-platform`, a copy of the host's
+own `google` provider pinned to Gemini's generateContent API (see
+[Providers](providers.md#google-google-platform)); it never touches a provider
+that belongs to a dedicated plugin (`openai`, `anthropic`, `google` and the
+rest of the reserved list).
 
 ## Activating a provider
 

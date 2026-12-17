@@ -3,11 +3,12 @@ import {
   redactCredentialResponse,
   redactCredentialText,
 } from '@cortexkit/common-auth/redaction'
-import type { ProviderEntry } from './providers.js'
+import type { Placement, ProviderEntry } from './providers.js'
 
 export type Refusal =
   | 'placement-refused'
   | 'origin-refused'
+  | 'api-refused'
   | 'account-missing'
   | 'account-path-invalid'
   | 'credential-shadowed'
@@ -27,11 +28,21 @@ export class ClaustrumAuthError extends Error {
   }
 }
 
+// Query parameters through which Google's APIs, among others, accept a key or
+// token. An owned `x-goog-api-key` request may carry none of them, whatever
+// their value: the key travels in its header only, never in a URL.
+const keyQueryNames = /^(?:key|api[-_]?key|access[-_]?token)$/iu
+
+// Counts every header and query value that carries the placeholder. Zero is
+// a request the plugin does not own. An owned request must carry it exactly
+// once, in the one header the entry's driver uses: `Authorization: Bearer`
+// for a bearer entry, `x-goog-api-key` (the value alone) for Google's.
 export function placement(
   url: URL,
   headers: Headers,
   placeholder: string,
-): 'foreign' | 'bearer' {
+  kind: Placement = 'bearer',
+): 'foreign' | Placement {
   let carriers = 0
   for (const [, value] of headers) {
     if (value.includes(placeholder)) carriers++
@@ -40,12 +51,14 @@ export function placement(
     if (name.includes(placeholder) || value.includes(placeholder)) carriers++
   }
   if (carriers === 0) return 'foreign'
-  if (
-    carriers !== 1 ||
-    headers.get('authorization') !== `Bearer ${placeholder}`
-  )
+  const placed =
+    kind === 'x-goog-api-key'
+      ? headers.get('x-goog-api-key') === placeholder &&
+        ![...url.searchParams.keys()].some((name) => keyQueryNames.test(name))
+      : headers.get('authorization') === `Bearer ${placeholder}`
+  if (carriers !== 1 || !placed)
     throw new ClaustrumAuthError('placement-refused')
-  return 'bearer'
+  return kind
 }
 
 // Compare the normalized scheme, host and port for HTTP and handshakes alike.
@@ -83,13 +96,24 @@ export function checkPlacement(
   headers: Headers,
   placeholder: string,
   entry: ProviderEntry,
-): 'foreign' | 'bearer' {
-  const owned = placement(url, headers, placeholder)
+): 'foreign' | Placement {
+  const owned = placement(url, headers, placeholder, entry.placement)
   if (owned === 'foreign') return owned
   if (entry.class === 'C' || entry.class === 'D')
     throw new ClaustrumAuthError('placement-refused')
   checkOrigin(url, entry)
+  checkApi(url, entry)
   return owned
+}
+
+// Google's key is served only to Gemini's generateContent API, whose replies
+// carry the `usageMetadata` billing reads. Another API on the same origin,
+// such as Interactions (`/v1beta/interactions`), is refused before any vault
+// read, so it cannot send unbilled traffic with the vault key.
+const geminiPath = /\/models\/[^/]+:(?:generateContent|streamGenerateContent)$/u
+export function checkApi(url: URL, entry: ProviderEntry): void {
+  if (entry.placement === 'x-goog-api-key' && !geminiPath.test(url.pathname))
+    throw new ClaustrumAuthError('api-refused')
 }
 
 export function rewriteAccount(

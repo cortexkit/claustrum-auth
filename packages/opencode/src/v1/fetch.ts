@@ -70,11 +70,24 @@ export function providerFetch(options: ProviderFetchOptions): CoreFetch {
     )
     let modelId = ''
     const body = init?.body
+    const placeholder = placeholderFor(options.provider)
+    const google = options.entry.placement === 'x-goog-api-key'
     const routed =
       hasVaultRoutingAccessor() &&
-      headers.get('authorization') ===
-        `Bearer ${placeholderFor(options.provider)}`
-    if (routed && typeof body === 'string') {
+      (google
+        ? headers.get('x-goog-api-key') === placeholder
+        : headers.get('authorization') === `Bearer ${placeholder}`)
+    if (routed && google) {
+      // Gemini names the model in the path, `/models/<id>:generateContent`,
+      // not in the body.
+      const url = new URL(input instanceof Request ? input.url : input)
+      const match = /\/models\/([^/:]+):/u.exec(url.pathname)
+      if (match?.[1]) {
+        try {
+          modelId = decodeURIComponent(match[1])
+        } catch {}
+      }
+    } else if (routed && typeof body === 'string') {
       try {
         const model: unknown = JSON.parse(body)?.model
         if (typeof model === 'string') modelId = model

@@ -1,7 +1,11 @@
 import { expect, test } from 'bun:test'
-import { harness, row } from '../../core/test/fakes.ts'
+import { harness, row, withProviderHarness } from '../../core/test/fakes.ts'
 import { capacityRouting, routing } from '../../core/test/routing-fixtures.ts'
-import { fixtureEntries } from '../../core/test-entry.ts'
+import {
+  fixtureEntries,
+  type ProviderEntry,
+  supportedProviders,
+} from '../../core/test-entry.ts'
 import { providerFetch } from '../src/v1/fetch.ts'
 import { placeholderFor } from '../src/v1/placeholder.ts'
 
@@ -29,6 +33,53 @@ async function world() {
   }
   return { h, sent, serve, init }
 }
+
+test('routing OC1 asks for google-platform as google with the model id from the Gemini path', async () => {
+  const google = supportedProviders.find(
+    (entry) => entry.service === 'google-platform',
+  ) as ProviderEntry
+  await withProviderHarness(
+    [row('apikey:google', { providerIds: ['google'] })],
+    'opencode1',
+    google,
+    async (h) => {
+      const sent: Request[] = []
+      const serve = providerFetch({
+        provider: 'google-platform',
+        entry: google,
+        consumer: h.consumer,
+        envNames: async () => [],
+        env: () => ({}),
+        transport: async (input, init) => {
+          sent.push(new Request(input, init))
+          return new Response('{"ok":true}')
+        },
+      })
+      const { calls } = routing(async () => ({
+        account_id: 'account-apikey:google',
+      }))
+      await serve(
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse',
+        {
+          method: 'POST',
+          headers: {
+            'x-goog-api-key': placeholderFor('google-platform'),
+            'session-id': 'host-session',
+          },
+          body: '{"contents":[]}',
+        },
+      )
+      expect(calls[0]?.request).toMatchObject({
+        provider: 'google',
+        modelId: 'gemini-2.5-pro',
+      })
+      expect(sent.map((r) => r.headers.get('x-goog-api-key'))).toEqual([
+        'secret-apikey:google-1',
+      ])
+      expect(sent[0]?.headers.has('authorization')).toBe(false)
+    },
+  )
+})
 
 test('routing OC1 uses stamped session and routing key, strips private header, fails closed without session', async () => {
   const { sent, serve, init } = await world()

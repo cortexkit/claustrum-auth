@@ -39,9 +39,10 @@ The entries below come from the [provider table](packages/core/src/providers.ts)
 | xAI | `xai` | `xai` (WebSocket by default) | `xai` |
 | OpenCode Go | `opencode-go` | `opencode-go` | `opencode-go` |
 | OpenCode Zen | `opencode` | — | `opencode` |
+| Google (Gemini API key) | `google-platform` | `google-platform` | `google-platform` |
 | Typesafe | Not in host catalog | Not in host catalog | — |
 
-Typesafe has an allowlist entry, but the OpenCode 1 and OpenCode 2 catalogs checked for this release don't list it, so it can't be activated there until a catalog does. OpenCode 2 normally sends xAI over a guarded WebSocket handshake, not its HTTP request path; its HTTP fallback is also guarded. OpenCode Zen is not offered on OpenCode 2. [Provider details](docs/providers.md) records the catalog checks, exact origins, vault metadata and per-model restrictions.
+Google's Gemini API key is served under `google-platform`, a provider the plugin adds next to the host's own `google` (which antigravity-auth keeps), with Google's key header `x-goog-api-key` and generateContent only. Typesafe has an allowlist entry, but the OpenCode 1 and OpenCode 2 catalogs checked for this release don't list it, so it can't be activated there until a catalog does. OpenCode 2 normally sends xAI over a guarded WebSocket handshake, not its HTTP request path; its HTTP fallback is also guarded. OpenCode Zen is not offered on OpenCode 2. [Provider details](docs/providers.md) records the catalog checks, exact origins, vault metadata and per-model restrictions.
 
 ## Documentation
 

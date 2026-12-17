@@ -67,7 +67,6 @@ test('34 inventory rows classify per host without parsing credential ids', () =>
   for (const [count, id] of [
     [4, 'anthropic-platform'],
     [2, 'openai'],
-    [1, 'google'],
   ] as const) {
     for (let i = 0; i < count; i++)
       rows.push({
@@ -75,6 +74,12 @@ test('34 inventory rows classify per host without parsing credential ids', () =>
         expected: () => ({ kind: 'refused', code: 'reserved-provider' }),
       })
   }
+  // A Google row that is not an API key stays with its dedicated plugin;
+  // Google's API key is served as google-platform (tested below).
+  rows.push({
+    value: fact(['google'], { authMethod: 'oauth' }),
+    expected: () => ({ kind: 'refused', code: 'reserved-provider' }),
+  })
   for (const _ of ['muse', 'cursor'])
     rows.push({
       value: fact([]),
@@ -271,7 +276,47 @@ test('reserved matrix never admits reserved providers alone or beside others', (
     'xai',
     'opencode-go',
     'opencode-zen',
+    'google-platform',
   ])
+})
+
+// Google's fleet id is shared: antigravity-auth serves Google logins under the
+// host provider `google`, and this plugin serves Google's API key under its
+// own host provider `google-platform`. Only the auth method tells them apart.
+test('a google row is mine as google-platform only when it is an API key', () => {
+  for (const host of hosts) {
+    const run = (extra: Partial<VaultRowFacts>, ids = ['google']) =>
+      classifyRow(fact(ids, extra), facts(host), catalogEntries)
+    expect(run({ authMethod: 'apikey' })).toEqual({
+      kind: 'mine',
+      member: 'google-platform',
+    })
+    expect(
+      run({
+        authMethod: 'antigravity',
+        credentialType: 'oauth',
+        refreshAdapter: 'antigravity',
+      }),
+    ).toEqual({ kind: 'not-mine' })
+    for (const authMethod of ['oauth', 'chatgpt-like-unknown'])
+      expect(run({ authMethod })).toEqual({
+        kind: 'refused',
+        code: 'reserved-provider',
+      })
+    expect(run({ authMethod: 'apikey' }, ['google', 'openai'])).toEqual({
+      kind: 'refused',
+      code: 'reserved-provider',
+    })
+    expect(run({ authMethod: 'apikey' }, ['google', 'meta'])).toEqual({
+      kind: 'refused',
+      code: 'mixed-services',
+    })
+    // The host id is not a fleet id: a row never names google-platform.
+    expect(run({ authMethod: 'apikey' }, ['google-platform'])).toEqual({
+      kind: 'refused',
+      code: 'unsupported-provider',
+    })
+  }
 })
 
 test('library gates category and read and normalizes invalid classifications', async () => {

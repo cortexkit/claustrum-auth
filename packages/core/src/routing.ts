@@ -6,6 +6,7 @@ import {
 } from '@cortexkit/common-auth/routing-accessor'
 import { isBalanceFailure } from './balance.js'
 import { ClaustrumAuthError } from './placement.js'
+import { routingProviderName } from './providers.js'
 import type { ServingConsumer } from './serving.js'
 
 export const routingDeclinedText =
@@ -72,7 +73,14 @@ export async function selectRoutedKey(
       accountId: row.accountIdentity ?? row.credentialId,
     }))
   const answer = await askRoutingUntilCapacity(
-    { sessionId, provider, modelId, candidates, requestId: randomUUID(), step },
+    {
+      sessionId,
+      provider: routingProviderName(provider),
+      modelId,
+      candidates,
+      requestId: randomUUID(),
+      step,
+    },
     { signal },
   )
   if (!answer) throw new ClaustrumAuthError('routing-no-answer')

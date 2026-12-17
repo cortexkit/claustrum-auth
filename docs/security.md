@@ -26,13 +26,20 @@ that OpenCode has a usable model. Unknown, mixed-service and dedicated-plugin
 rows are not a way to add arbitrary endpoints. OpenAI/ChatGPT, Anthropic and
 Google are reserved for their dedicated plugins.
 
-## Bearer authentication only
+## One key header per provider
 
 Keys are placed only in `Authorization: Bearer` after the destination and key
 placement checks pass. The plugin refuses drivers that put credentials in
 `x-api-key`, `x-goog-api-key`, a query string or another unsupported location. This
 restriction is about the actual driver, not the model name or whether a
 service could accept a bearer instead.
+
+The one exception is `google-platform`, Google's Gemini API key: its drivers
+send the key in `x-goog-api-key`, so that header, and only that header, is
+where it goes. Any `Authorization` header is removed, a key-like query
+parameter (`?key=` and the like) refuses the request, and only Gemini's
+generateContent paths on `https://generativelanguage.googleapis.com` are
+served. See [provider details](providers.md#google-google-platform).
 
 OpenCode Go and Zen contain both bearer and non-bearer models. Only the bearer
 routes are served. Pi registers one eligible OpenAI-completions or

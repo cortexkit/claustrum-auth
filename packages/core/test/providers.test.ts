@@ -187,6 +187,7 @@ test('every live entry maps its fleet ids to a host id on each host it lists', (
     'xai',
     'opencode-go',
     'opencode-zen',
+    'google-platform',
   ])
   for (const entry of supportedProviders) {
     expect(entry.class).toBe('A')
@@ -224,6 +225,7 @@ test('every live entry maps its fleet ids to a host id on each host it lists', (
     xai: 'xai',
     'opencode-go': 'opencode-go',
     'opencode-zen': 'opencode',
+    'google-platform': 'google-platform',
   })
   // OpenCode Zen's stored credential is read by the host's Console plugin
   // outside the request hooks.
@@ -234,6 +236,8 @@ test('every live entry maps its fleet ids to a host id on each host it lists', (
   })
   // Pi registers a provider only through pi-ai's bearer apis, so the services
   // Pi's own catalog does not offer as bearer providers are OpenCode only.
+  // google-platform is the exception: the plugin adds it to Pi on Google's
+  // own api, which sends the key in x-goog-api-key.
   expect(hostIds('pi')).toEqual({
     cerebras: 'cerebras',
     deepseek: 'deepseek',
@@ -244,7 +248,16 @@ test('every live entry maps its fleet ids to a host id on each host it lists', (
     xai: 'xai',
     'opencode-go': 'opencode-go',
     'opencode-zen': 'opencode',
+    'google-platform': 'google-platform',
   })
+  // Only google-platform places its key outside Authorization.
+  expect(
+    Object.fromEntries(
+      supportedProviders.flatMap((entry) =>
+        entry.placement ? [[entry.service, entry.placement]] : [],
+      ),
+    ),
+  ).toEqual({ 'google-platform': 'x-goog-api-key' })
 })
 
 test('each shipped origin is the provider API host, and no other host of it is allowed', () => {
@@ -267,6 +280,7 @@ test('each shipped origin is the provider API host, and no other host of it is a
     xai: ['https://api.x.ai'],
     'opencode-go': ['https://opencode.ai'],
     'opencode-zen': ['https://opencode.ai'],
+    'google-platform': ['https://generativelanguage.googleapis.com'],
   })
 })
 
@@ -480,11 +494,24 @@ test('a row naming this batch beside another service is refused rather than gues
         credentialType: 'api_key',
         authMethod: 'apikey',
         categories: ['llm-provider'],
-        providerIds: ['deepseek', 'google'],
+        providerIds: ['deepseek', 'anthropic'],
       },
       facts,
     ),
   ).toEqual({ kind: 'refused', code: 'reserved-provider' })
+  // Google's API key is served on its own, never beside another service.
+  expect(
+    classifyRow(
+      {
+        credentialId: 'opaque',
+        credentialType: 'api_key',
+        authMethod: 'apikey',
+        categories: ['llm-provider'],
+        providerIds: ['deepseek', 'google'],
+      },
+      facts,
+    ),
+  ).toEqual({ kind: 'refused', code: 'mixed-services' })
 })
 
 test('a live provider is refused on a host whose catalog no longer knows it', () => {

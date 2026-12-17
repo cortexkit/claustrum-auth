@@ -1,6 +1,17 @@
 import { expect, test } from 'bun:test'
-import { createFetch, fixtureEntries } from '../test-entry.ts'
-import { bearer, harness, placeholder, row } from './fakes.ts'
+import {
+  createFetch,
+  fixtureEntries,
+  type ProviderEntry,
+  supportedProviders,
+} from '../test-entry.ts'
+import {
+  bearer,
+  harness,
+  placeholder,
+  row,
+  withProviderHarness,
+} from './fakes.ts'
 import { testTiming, withTestTiming } from './phase-timing.ts'
 import { installRoutingAccessor } from './routing-accessor-fixture.ts'
 import { routing } from './routing-fixtures.ts'
@@ -84,6 +95,47 @@ for (const host of ['opencode1', 'pi'] as const) {
     expect(calls).toHaveLength(1)
   })
 }
+
+test('routing asks name google-platform as the fleet provider google with the plain model id', async () => {
+  const google = supportedProviders.find(
+    (entry) => entry.service === 'google-platform',
+  ) as ProviderEntry
+  await withProviderHarness(
+    [row('apikey:google', { providerIds: ['google'] })],
+    'pi',
+    google,
+    async (h) => {
+      const { calls } = routing(async () => ({
+        account_id: 'account-apikey:google',
+      }))
+      const sent: string[] = []
+      const serve = createFetch({
+        entry: google,
+        placeholder,
+        consumer: h.consumer,
+        host: 'pi',
+        routing: {
+          sessionId: 'session',
+          provider: 'google-platform',
+          modelId: 'gemini-2.5-pro',
+        },
+        fetch: async (input) => {
+          sent.push(new Request(input).headers.get('x-goog-api-key') ?? '')
+          return new Response('ok')
+        },
+      })
+      await serve(
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent',
+        { headers: { 'x-goog-api-key': placeholder } },
+      )
+      expect(sent).toEqual([h.secretOf('apikey:google')])
+      expect(calls).toHaveLength(1)
+      expect(calls[0]?.request).toMatchObject({ provider: 'google' })
+      expect(Object.values(calls[0]?.request ?? {})).toContain('gemini-2.5-pro')
+      expect(JSON.stringify(calls[0]?.request)).not.toContain('google-platform')
+    },
+  )
+})
 
 test('routing no-answer stop never sends the plugin first key', async () => {
   const h = await harness()

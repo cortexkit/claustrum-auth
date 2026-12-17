@@ -155,17 +155,30 @@ test.each(
       })
       clock.mark('login')
       expect(lastCore()?.consumers.size).toBe(1)
-      const request = new Request(new URL('/v1/chat/completions', origin), {
+      // google-platform's driver sends Google's key header to Gemini's
+      // generateContent path; every other entry, a bearer to chat completions.
+      const google = entry.placement === 'x-goog-api-key'
+      const path = google
+        ? '/v1beta/models/m:streamGenerateContent'
+        : '/v1/chat/completions'
+      const owned: Record<string, string> = google
+        ? { 'x-goog-api-key': placeholderSecret(provider) }
+        : bearer(provider)
+      const request = new Request(new URL(path, origin), {
         method: 'POST',
-        headers: { 'content-type': 'application/json', ...bearer(provider) },
+        headers: { 'content-type': 'application/json', ...owned },
         body: '{}',
       })
       const sent = await send(host, provider, request)
       clock.mark('served request')
-      expect([provider, sent.request.headers.get('authorization')]).toEqual([
+      expect([
         provider,
-        `Bearer secret-${credential}-1`,
+        sent.request.headers.get(google ? 'x-goog-api-key' : 'authorization'),
+      ]).toEqual([
+        provider,
+        google ? `secret-${credential}-1` : `Bearer secret-${credential}-1`,
       ])
+      if (google) expect(sent.request.headers.has('authorization')).toBe(false)
       expect(vault.reads).toEqual([credential])
       for (const lookalike of [
         `${origin.protocol}//${origin.hostname}.example`,
@@ -176,9 +189,9 @@ test.each(
           send(
             host,
             provider,
-            new Request(new URL('/v1/chat/completions', lookalike), {
+            new Request(new URL(path, lookalike), {
               method: 'POST',
-              headers: bearer(provider),
+              headers: owned,
               body: '{}',
             }),
           ),

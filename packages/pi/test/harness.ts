@@ -307,6 +307,66 @@ type Handler = (
  * A loopback provider. The first path segment of each model's base URL picks
  * the scenario, so one Pi process can exercise several behaviours.
  */
+/** The signature the mock attaches to its Gemini tool call. */
+export const geminiSignature = 'mock-thought-signature-1'
+
+// One Gemini stream chunk: a call to a read-only tool the request declares
+// (with its required string arguments filled) while the request has no tool
+// result, else the text `served-ok`.
+function geminiStream(body: string) {
+  type Declaration = {
+    name?: string
+    parameters?: { required?: string[] }
+    parametersJsonSchema?: { required?: string[] }
+  }
+  let declarations: Declaration[] = []
+  try {
+    const parsed = JSON.parse(body) as {
+      tools?: { functionDeclarations?: Declaration[] }[]
+    }
+    declarations = (parsed.tools ?? []).flatMap(
+      (tool) => tool.functionDeclarations ?? [],
+    )
+  } catch {}
+  const tool =
+    ['ls', 'find', 'read']
+      .map((name) => declarations.find((item) => item.name === name))
+      .find(Boolean) ?? declarations[0]
+  const call =
+    tool?.name && !body.includes('functionResponse')
+      ? {
+          name: tool.name,
+          args: Object.fromEntries(
+            (
+              tool.parameters?.required ??
+              tool.parametersJsonSchema?.required ??
+              []
+            ).map((name) => [name, name === 'pattern' ? '*.txt' : '.']),
+          ),
+        }
+      : undefined
+  return `data: ${JSON.stringify({
+    candidates: [
+      {
+        content: {
+          role: 'model',
+          parts: call
+            ? [{ functionCall: call, thoughtSignature: geminiSignature }]
+            : [{ text: 'served-ok' }],
+        },
+        finishReason: 'STOP',
+        index: 0,
+      },
+    ],
+    usageMetadata: {
+      promptTokenCount: 11,
+      candidatesTokenCount: 3,
+      totalTokenCount: 14,
+    },
+    responseId: 'mock-gemini-response',
+  })}\r\n\r\n`
+}
+
 export async function mockProvider() {
   const seen: SeenRequest[] = []
   const second: SeenRequest[] = []
@@ -375,6 +435,12 @@ export async function mockProvider() {
       response.end()
     },
     client: ok,
+    // Google's Gemini API, `/v1beta/models/<id>:streamGenerateContent`: a
+    // tool call carrying `geminiSignature` until the request holds a tool
+    // result, then text.
+    v1beta(request, response) {
+      sse(response, geminiStream(request.body))
+    },
   }
   const server = createServer(async (raw, response) => {
     const request: SeenRequest = {

@@ -46,6 +46,7 @@ export {
 export type {
   Host,
   HostFacts,
+  Placement,
   ProviderClass,
   ProviderEntry,
   RefusalCode,
@@ -55,6 +56,8 @@ export {
   classifyRow,
   refusalCodes,
   reservedProviders,
+  reservedUnlessApiKey,
+  routingProviderName,
   supportedProviders,
 } from './providers.js'
 export type { RoutedKey } from './routing.js'

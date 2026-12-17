@@ -14,6 +14,7 @@ import { waitForFirstRoster } from './first-roster.js'
 import { limitFromReply, limitRefusal } from './limits.js'
 import {
   ClaustrumAuthError,
+  checkApi,
   checkOrigin,
   checkPlacement,
   originKey,
@@ -356,6 +357,13 @@ export function createFetch(options: FetchOptions): CoreFetch {
           )
             break
           checkOrigin(next, options.entry)
+          // A redirect to another API of the same origin is returned to the
+          // host, never followed with the key.
+          try {
+            checkApi(next, options.entry)
+          } catch {
+            break
+          }
           if (redirects++ >= 5) {
             await response.body?.cancel().catch(() => {})
             throw new ClaustrumAuthError('redirect-limit')

@@ -32,6 +32,7 @@ import { hostEnvironment } from './effective.js'
 import { providerFetch } from './fetch.js'
 import { ReleasedFlags } from './flags.js'
 import { hostAuthApi } from './host-auth.js'
+import { mirroredModels } from './mirror.js'
 import { opencodeAuthFile } from './paths.js'
 import { isPlaceholderEntry } from './placeholder.js'
 
@@ -207,7 +208,38 @@ export async function opencode1Hosts(
       .catch(() => {})
   }
 
+  // A provider no OpenCode 1 catalog carries (google-platform) is declared in
+  // the config hook with its base URL and an empty model list. OpenCode 1
+  // builds config providers after it runs the plugins' `provider` hooks, and
+  // a `provider` hook is the one place a plugin sees the catalog's models, so
+  // the hook of the mirrored provider fills that list and the driver in from
+  // the host's own provider and returns its models unchanged.
+  const mirrors = [...listed].flatMap(([provider, entry]) =>
+    entry.mirror ? [{ provider, entry }] : [],
+  )
+  const mirrorTargets = new Map<string, ProviderBlock>()
+  const mirrorFrom = mirrors[0]?.entry.mirror?.provider
+  const providerHook: Hooks['provider'] = mirrorFrom
+    ? {
+        id: mirrorFrom,
+        async models(provider) {
+          for (const { provider: id, entry } of mirrors) {
+            const block = mirrorTargets.get(id)
+            if (!block || entry.mirror?.provider !== mirrorFrom) continue
+            const mirrored = mirroredModels(entry, provider.models)
+            if (!mirrored.npm) continue
+            block.npm ??= mirrored.npm
+            const target = block.models as Record<string, unknown>
+            for (const [modelID, model] of Object.entries(mirrored.models))
+              target[modelID] ??= model
+          }
+          return provider.models
+        },
+      }
+    : undefined
+
   return {
+    ...(providerHook ? { provider: providerHook } : {}),
     async 'chat.headers'(input, output) {
       // Carry host identity through the SDK to our fetch, never to a provider.
       if (listed.has(input.model.providerID))
@@ -231,6 +263,14 @@ export async function opencode1Hosts(
         const block = providers[provider]
         block.options ??= {}
         const blockOptions = block.options
+        const mirror = entry.mirror
+        if (mirror) {
+          block.api ??= mirror.baseURL
+          block.name ??= mirror.name
+          block.models ??= {}
+          if (typeof block.models === 'object' && block.models !== null)
+            mirrorTargets.set(provider, block)
+        }
         if (Array.isArray(block.env))
           configEnv.set(
             provider,

@@ -161,7 +161,13 @@ describe.skipIf(!e2e)(
           authMethod: 'chatgpt',
         }),
         row('anthropic-key', 'anthropic'),
-        row('google-key', 'google'),
+        // A Google login is antigravity-auth's; Google's API key alone is
+        // served by claustrum-auth, as google-platform.
+        row('google-login', 'google', {
+          credentialType: 'oauth',
+          authMethod: 'antigravity',
+          refreshAdapter: 'antigravity',
+        }),
       ])
       const agent = await agentDir({
         models: {
@@ -227,6 +233,9 @@ describe.skipIf(!e2e)(
       expect(ours).toContain('cerebras')
       for (const reserved of reservedProviders)
         expect(ours).not.toContain(reserved)
+      // antigravity-auth's own host provider; claustrum-auth adds
+      // google-platform beside it instead.
+      expect(ours).not.toContain('google')
       expect(vault.reads).toEqual(['apikey:cerebras'])
 
       // Every dedicated plugin loaded and registered its provider, and no

@@ -71,9 +71,16 @@ export const piFixtureEntries: readonly ProviderEntry[] = [
 
 // The shipped table as the test build serves it: ids, host mapping and the
 // documented origins unchanged, plus the mock's origin standing in for the
-// provider's API host.
+// provider's API host. A provider the plugin adds to Pi itself is registered
+// with the mock as its base URL, since no models.json can point it there.
 const shippedEntries: readonly ProviderEntry[] = supportedProviders.map(
-  (shipped) => ({ ...shipped, origins: [...shipped.origins, config.origin] }),
+  (shipped) => ({
+    ...shipped,
+    origins: [...shipped.origins, config.origin],
+    ...(shipped.mirror
+      ? { mirror: { ...shipped.mirror, baseURL: `${config.origin}/v1beta` } }
+      : {}),
+  }),
 )
 
 class VaultDown extends Error {
@@ -107,12 +114,11 @@ const client: ClaustrumScopedClient = {
   close() {},
 }
 
+const table = config.shipped ? shippedEntries : piFixtureEntries
 const extension = createPiExtension({
+  table,
   createCore: (options) => {
-    const core = createTestCore(
-      options,
-      config.shipped ? shippedEntries : piFixtureEntries,
-    )
+    const core = createTestCore(options, table)
     const block = config.blockRoster
     if (!block) return core
     const target = core.hub.rosterPath(block.provider)

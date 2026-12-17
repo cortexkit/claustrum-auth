@@ -70,8 +70,22 @@ const classA = (id: string): ProviderEntry => ({
  */
 export const table: readonly ProviderEntry[] = [
   ...(env('CLAUSTRUM_AUTH_E2E_REAL_ROWS') === '1' ? supportedProviders : [])
-    .filter((entry) => entry.service !== 'xai')
+    .filter(
+      (entry) => entry.service !== 'xai' && entry.service !== 'google-platform',
+    )
     .map((entry) => ({ ...entry, origins: [ORIGIN] })),
+  // The shipped google-platform entry, which the plugin adds to the host
+  // itself, with the mock standing in for Google's origin and base URL. Only
+  // its own scenario serves it, so every other scenario's catalog is as before.
+  ...(env('CLAUSTRUM_AUTH_E2E_GOOGLE') === '1' ? supportedProviders : [])
+    .filter((entry) => entry.service === 'google-platform')
+    .map((entry) => ({
+      ...entry,
+      origins: [ORIGIN],
+      ...(entry.mirror
+        ? { mirror: { ...entry.mirror, baseURL: `${ORIGIN}/v1beta` } }
+        : {}),
+    })),
   classA('fixture-a'),
   {
     ...base('fixture-b'),

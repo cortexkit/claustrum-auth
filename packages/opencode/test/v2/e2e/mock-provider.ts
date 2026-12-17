@@ -22,6 +22,10 @@ export interface WireRecord {
   readonly transport?: 'ws'
   /** The socket a handshake opened or a message arrived on. */
   readonly socket?: number
+  /** The URL's query string, `?` included; empty when it has none. */
+  readonly query?: string
+  /** A Gemini request's body, kept to check what the host sent back. */
+  readonly body?: string
 }
 
 /** What the mock does with the next agent-loop request. */
@@ -175,6 +179,79 @@ const sse = (frames: string[]) =>
     headers: { 'content-type': 'text/event-stream' },
   })
 
+/** Gemini's own generateContent route: `/models/<id>:<method>`. */
+export const isGemini = (path: string) =>
+  /\/models\/[^/]+:(?:stream)?[gG]enerateContent$/u.test(path)
+
+/** The signature the mock attaches to its Gemini tool call. */
+export const geminiSignature = 'mock-thought-signature-1'
+
+// Picks a read-only tool the host declared and arguments for its required
+// string parameters, so the host runs it and sends its result back.
+function geminiToolCall(body: string) {
+  type Declaration = {
+    name?: string
+    parameters?: { required?: string[] }
+    parametersJsonSchema?: { required?: string[] }
+  }
+  let declarations: Declaration[] = []
+  try {
+    const parsed = JSON.parse(body) as {
+      tools?: { functionDeclarations?: Declaration[] }[]
+    }
+    declarations = (parsed.tools ?? []).flatMap(
+      (tool) => tool.functionDeclarations ?? [],
+    )
+  } catch {}
+  const tool =
+    ['glob', 'list', 'ls', 'read']
+      .map((name) => declarations.find((item) => item.name === name))
+      .find(Boolean) ?? declarations[0]
+  const required =
+    tool?.parameters?.required ?? tool?.parametersJsonSchema?.required ?? []
+  const args = Object.fromEntries(
+    required.map((name) => [
+      name,
+      name === 'pattern' ? '*.txt' : name === 'description' ? 'list' : '.',
+    ]),
+  )
+  return { name: tool?.name ?? 'glob', args }
+}
+
+/**
+ * One Gemini stream: a tool call carrying `geminiSignature` when the request
+ * has no tool result yet, then a text reply once it does. Titles get text.
+ */
+export function gemini(body: string, kind: WireRecord['kind'], text: string) {
+  const usageMetadata = {
+    promptTokenCount: 11,
+    candidatesTokenCount: 3,
+    totalTokenCount: 14,
+  }
+  const call =
+    kind === 'primary' && !body.includes('functionResponse')
+      ? geminiToolCall(body)
+      : undefined
+  const parts = call
+    ? [{ functionCall: call, thoughtSignature: geminiSignature }]
+    : [{ text }]
+  return new Response(
+    `data: ${JSON.stringify({
+      candidates: [
+        {
+          content: { role: 'model', parts },
+          finishReason: 'STOP',
+          index: 0,
+        },
+      ],
+      usageMetadata,
+      modelVersion: 'mock-gemini',
+      responseId: 'mock-gemini-response',
+    })}\r\n\r\n`,
+    { headers: { 'content-type': 'text/event-stream' } },
+  )
+}
+
 export async function startMockProvider(): Promise<MockProvider> {
   const records: WireRecord[] = []
   const queue: Behavior[] = []
@@ -185,12 +262,15 @@ export async function startMockProvider(): Promise<MockProvider> {
   const isResponses = (path: string) => path.endsWith('/responses')
   const record = async (server: WireRecord['server'], request: Request) => {
     const body = request.method === 'GET' ? '' : await request.text()
-    const path = new URL(request.url).pathname
+    const url = new URL(request.url)
+    const path = url.pathname
     const upgrade =
       request.headers.get('upgrade')?.toLowerCase() === 'websocket'
     const kind: WireRecord['kind'] = upgrade
       ? 'handshake'
-      : !path.endsWith('chat/completions') && !isResponses(path)
+      : !path.endsWith('chat/completions') &&
+          !isResponses(path) &&
+          !isGemini(path)
         ? 'other'
         : /"tools"\s*:/.test(body)
           ? 'primary'
@@ -199,9 +279,11 @@ export async function startMockProvider(): Promise<MockProvider> {
       server,
       method: request.method,
       path,
+      query: url.search,
       kind,
       authorization: request.headers.get('authorization'),
       headers: [...request.headers],
+      ...(isGemini(path) ? { body } : {}),
     }
   }
   // Both origins speak the Responses socket: the second one too, so a test
@@ -336,6 +418,12 @@ export async function startMockProvider(): Promise<MockProvider> {
             headers: { location: behavior.location(bearer) },
           })
         default:
+          if (isGemini(entry.path))
+            return gemini(
+              entry.body ?? '',
+              entry.kind,
+              `MOCK-GEMINI-REPLY-${++replies}`,
+            )
           if (isResponses(entry.path))
             return sse(
               responsesFrames(`MOCK-HTTP-REPLY-${++replies}`, `h${replies}`),

@@ -37,17 +37,35 @@ test.each(supportedProviders)(
         reasoning_tokens: 7,
       },
       perf_metrics: { 'cached-prompt-tokens': 35 },
+      // Gemini's own counters; every other entry ignores them.
+      usageMetadata: {
+        promptTokenCount: 50,
+        candidatesTokenCount: 12,
+        cachedContentTokenCount: 20,
+        thoughtsTokenCount: 8,
+        totalTokenCount: 70,
+      },
     })
     const expected: Record<string, unknown> =
       entry.service === 'typesafe'
         ? { input: 90, output: 15 }
-        : {
-            input: 75,
-            output: 20,
-            cacheRead: 25,
-            reasoning: 5,
-            reasoningIncludedInOutput: true,
-          }
+        : entry.service === 'google-platform'
+          ? // Gemini counts cached tokens inside the prompt and thoughts
+            // apart from the candidates.
+            {
+              input: 30,
+              output: 12,
+              cacheRead: 20,
+              reasoning: 8,
+              reasoningIncludedInOutput: false,
+            }
+          : {
+              input: 75,
+              output: 20,
+              cacheRead: 25,
+              reasoning: 5,
+              reasoningIncludedInOutput: true,
+            }
     // These values are deliberately independent of the table's extraction code.
     if (entry.service === 'deepseek')
       Object.assign(expected, { input: 60, cacheRead: 40 })
@@ -102,6 +120,76 @@ test('a prompt total with missing cache metrics remains input, not an invented c
       usage: { prompt_tokens: 100, completion_tokens: 0 },
     }),
   ).toEqual({ input: 100, output: 0, reasoningIncludedInOutput: true })
+})
+
+test('a Gemini stream reports completed usage under the fleet provider google', async () => {
+  const { reports } = captureBilling()
+  const entry = supportedProviders.find(
+    (row) => row.service === 'google-platform',
+  )
+  if (!entry) throw new Error('missing google-platform')
+  const record = new BillingAttempt(
+    entry,
+    'google-platform',
+    'session',
+    'primary',
+    'gemini-2.5-pro',
+    {
+      credentialId: 'apikey:google',
+      credentialType: 'api_key',
+      accountIdentitySource: 'none',
+      accessToken: 'secret',
+      recordVersion: 1,
+      expiresAtMs: null,
+    },
+  )
+  const chunks = [
+    {
+      candidates: [{ content: { role: 'model', parts: [{ text: 'hi' }] } }],
+      usageMetadata: { promptTokenCount: 40, candidatesTokenCount: 1 },
+      responseId: 'gemini-reply',
+    },
+    {
+      candidates: [
+        {
+          content: { role: 'model', parts: [{ text: '!' }] },
+          finishReason: 'STOP',
+        },
+      ],
+      usageMetadata: {
+        promptTokenCount: 40,
+        candidatesTokenCount: 3,
+        cachedContentTokenCount: 10,
+        thoughtsTokenCount: 6,
+        totalTokenCount: 49,
+      },
+      responseId: 'gemini-reply',
+    },
+  ]
+  const response = observeBillingResponse(
+    record,
+    new Response(
+      chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\r\n\r\n`).join(''),
+      { headers: { 'content-type': 'text/event-stream' } },
+    ),
+  )
+  await response.text()
+  expect(reports).toHaveLength(1)
+  expect(reports[0]).toMatchObject({
+    provider: 'google',
+    model: 'gemini-2.5-pro',
+    outcome: 'completed',
+    status: 200,
+    provider_response_id: 'gemini-reply',
+    charge_basis: 'metered_api',
+    usage: {
+      input: 30,
+      output: 3,
+      cache_read: 10,
+      reasoning: 6,
+      reasoning_included_in_output: false,
+    },
+  })
 })
 
 test('TypeSafe non-streaming JSON reports at body end and ignores undocumented counters', async () => {

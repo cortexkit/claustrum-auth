@@ -19,6 +19,7 @@ import {
   anyFileContains,
   e2e,
   fakeVault,
+  geminiSignature,
   mockProvider,
   type PiOptions,
   placeholderOf,
@@ -205,6 +206,81 @@ describe.skipIf(!e2e)('live providers on the real Pi host', () => {
     )
     for (const item of live)
       expect(pi.output()).not.toContain(secretOf(item.credential))
+  })
+
+  test('google-platform: Gemini sends the vault key only in x-goog-api-key, and a tool call carries its thoughtSignature back', async () => {
+    const mock = await mockProvider()
+    const vault = await fakeVault([
+      row('apikey:google', 'google'),
+      // A Google login belongs to antigravity-auth and is never read here.
+      row('oauth:antigravity', 'google', {
+        credentialType: 'oauth',
+        authMethod: 'antigravity',
+        refreshAdapter: 'antigravity',
+      }),
+    ])
+    const agent = await agentDir({})
+    const pi = await startPi({
+      agent,
+      mock,
+      vault,
+      confirm: true,
+      config: { shipped: true },
+    })
+    expect(await pi.slash('/claustrum use google-platform')).toContain(
+      'google-platform now uses keys from the Claustrum vault',
+    )
+    expect(
+      JSON.parse(await readFile(agent.authPath, 'utf8'))['google-platform']
+        ?.key,
+    ).toBe(placeholderOf('google-platform'))
+    // The plugin added google-platform with Pi's own Google models, minus
+    // antigravity ones.
+    const models = (await pi.models())
+      .filter((ref) => ref.startsWith('google-platform/'))
+      .map((ref) => ref.slice('google-platform/'.length))
+    console.log(`google-platform models: ${JSON.stringify(models)}`)
+    expect(models.length).toBeGreaterThan(0)
+    expect(models.filter((id) => id.startsWith('antigravity-'))).toEqual([])
+    const model =
+      models.find((id) => /^gemini-.*flash/u.test(id)) ??
+      models.find((id) => id.startsWith('gemini-')) ??
+      (models[0] as string)
+    expect(
+      await pi.turn(
+        'google-platform',
+        model,
+        'List the txt files, then say done.',
+      ),
+    ).toMatchObject({ text: 'served-ok', error: '' })
+    const secret = secretOf('apikey:google')
+    const gemini = mock.seen.filter((request) =>
+      request.path.startsWith('/v1beta/'),
+    )
+    expect(gemini).toHaveLength(2)
+    for (const request of gemini) {
+      // Google's API reads a key from `?key=` too; none is ever sent.
+      expect(request.path).toMatch(
+        /^\/v1beta\/models\/[^/?]+:streamGenerateContent\?alt=sse$/u,
+      )
+      expect(request.headers['x-goog-api-key']).toBe(secret)
+      expect(request.headers.authorization).toBeUndefined()
+      expect(
+        Object.entries(request.headers).filter(([, value]) =>
+          String(value).includes(secret),
+        ),
+      ).toEqual([['x-goog-api-key', secret]])
+      expect(JSON.stringify(request)).not.toContain(
+        placeholderOf('google-platform'),
+      )
+    }
+    // The tool call, then the turn after its result, which carries Pi's copy
+    // of the signature back.
+    expect(gemini[0]?.body).not.toContain(geminiSignature)
+    expect(gemini[1]?.body).toContain('functionResponse')
+    expect(gemini[1]?.body).toContain(`"thoughtSignature":"${geminiSignature}"`)
+    expect(new Set(vault.reads)).toEqual(new Set(['apikey:google']))
+    expect(pi.output()).not.toContain(secret)
   })
 
   test('a models.json override to a lookalike origin is refused before the vault is read', async () => {

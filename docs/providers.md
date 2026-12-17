@@ -1,7 +1,9 @@
 # Providers the claustrum-auth plugin serves
 
 The plugin serves a provider only when its driver sends the key as
-`Authorization: Bearer` and only to the provider's own API origin. The shipped
+`Authorization: Bearer` and only to the provider's own API origin. The one
+exception is `google-platform`, whose drivers send Google's API key in
+`x-goog-api-key` (see "Google: google-platform" below). The shipped
 table is `supportedProviders` in `packages/core/src/providers.ts`; this page
 records, per entry, where each id and origin comes from and what the operator's
 vault row must look like for the provider to be served.
@@ -25,9 +27,11 @@ vault row must look like for the provider to be served.
 | xai | `xai` | `xai` | `xai` | `xai` | `https://api.x.ai`; WebSocket handshake on OpenCode 2: `wss://api.x.ai` |
 | opencode-go | `opencode-go` | `opencode-go` | `opencode-go` | `opencode-go` | `https://opencode.ai` |
 | opencode-zen | `opencode` | `opencode` | — | `opencode` | `https://opencode.ai` |
+| google-platform | `google`, API-key rows only | `google-platform` | `google-platform` | `google-platform` | `https://generativelanguage.googleapis.com` (generateContent only) |
 
-All entries are class A (design section 5.2): the key travels only in
-`Authorization` as a bearer. An origin is scheme, host and port; a path is
+All entries are class A (design section 5.2): the key travels in one header
+only, `Authorization` as a bearer for every entry but google-platform, which
+uses `x-goog-api-key`. An origin is scheme, host and port; a path is
 never part of it, so `https://api.deepseek.com` also admits
 `/v1/chat/completions`. `—` means the provider is not listed on that host, and
 a vault row for it there is refused as `not-on-this-host`.
@@ -393,6 +397,84 @@ Every base URL of both services is on `https://opencode.ai`, the one allowed
 origin; `opencode.js` on OpenCode 2 also targets
 `https://opencode.ai/inference/systemone/v1` for TypeSafe's System One.
 
+## Google: google-platform
+
+Google's Gemini API with an AI Studio key: the vault row `apikey:google`
+(`provider_ids: ["google"]`, `auth_method: "apikey"`). antigravity-auth keeps
+the host provider `google` and the Google logins; this plugin serves the key
+under its own host provider, `google-platform`, on every host.
+
+**Which rows.** `google` is reserved for antigravity-auth unless the row's
+`auth_method` is `apikey` (`reservedUnlessApiKey`). Antigravity rows stay
+`not-mine`; a Google row with any other non-key method is refused as
+`reserved-provider`; an API-key row is served as `google-platform`. Routing
+asks and billing reports name the fleet provider `google` with the plain model
+id (`routingProviderName`).
+
+**Google's documentation** ([API reference, "Base URL and
+authentication"](https://ai.google.dev/api), read 2026-12-17): requests go to
+`https://generativelanguage.googleapis.com/{version}/{endpoint}` and the API
+key is passed in the `x-goog-api-key` header; the [API key
+page](https://ai.google.dev/gemini-api/docs/api-key) shows the same header.
+The registered base URL is `https://generativelanguage.googleapis.com/v1beta`;
+the allowed origin is exactly `https://generativelanguage.googleapis.com`.
+Usage fields are recorded in `docs/billing-reports.md`, from
+[`UsageMetadata`](https://ai.google.dev/api/generate-content#UsageMetadata).
+
+**Placement.** An owned request carries the placeholder exactly once, as the
+whole value of `x-goog-api-key`. The placeholder in `Authorization`, in
+another header or in the query is refused (`placement-refused`), and so is an
+owned request with any key-like query parameter (`key`, `api_key`,
+`access_token` and spellings), whatever its value: the key is never put in or
+left beside a URL. Any `Authorization` header is removed before the send.
+The path must be `.../models/<id>:generateContent` or
+`:streamGenerateContent`; every other API of the origin, Interactions
+(`/v1beta/interactions`) included, is refused as `api-refused` before the
+vault is read, so no request goes out whose usage billing cannot read.
+Bearer entries keep refusing `x-goog-api-key`.
+
+**No host catalog has `google-platform`**, so the plugin adds it next to the
+host's own `google` provider, with that provider's driver and models minus
+`antigravity-*`, and the Deep Research agents, which models.dev
+(`https://models.opencode.ai/experimental/v2.0/api.json`, `$.google.models`,
+read 2026-12-17) offers only through Interactions:
+
+- **OpenCode 2** (`@opencode/cli` 2.6.0): `ctx.provider.transform` with
+  `editor.add` (`packages/opencode/src/v2/mirror.ts`), integration id
+  `google-platform`, the vault login method registered on that integration
+  as for every other provider. The host picks the driver from the model's
+  package, not the provider id. Its Google driver (`@opencode/ai` 2.6.0
+  `src/providers/google.ts:30-52`) sends the key as `x-goog-api-key`
+  (`Provider.apiKey(..., { header: "x-goog-api-key" })`) and serves two
+  language APIs: generateContent (`@opencode/ai/providers/google`) and
+  Interactions (the same package with `/interactions`), which the catalog
+  recommends for most current models. Every mirrored model is pinned to the
+  generateContent package. An OAuth-typed credential, which the vault login
+  stores, becomes that package's `apiKey` setting
+  (`packages/core/src/model-resolver.ts:529-532` and
+  `provider-packages.ts:85-92` at v2.6.0), so the placeholder lands in
+  `x-goog-api-key`.
+- **OpenCode 1** (1.19.3): the config hook declares `provider.google-platform`
+  with `api` set to the base URL and an empty model list; the plugin's
+  `provider` hook for `google` (the one place a plugin sees catalog models)
+  copies the models on the driver most of them use (`@ai-sdk/google`) into it
+  and returns Google's own models unchanged. OpenCode 1 builds config
+  providers after it runs the `provider` hooks
+  (`packages/opencode/src/provider/provider.ts:1491-1533` at v1.19.3).
+  `@ai-sdk/google` sends the key as `x-goog-api-key`.
+- **Pi** (pi-ai 1.10.0): `pi.registerProvider("google-platform", { api:
+  "google-generative-ai", baseUrl, models, streamSimple })` with the models of
+  Pi's built-in `google` provider (`dist/providers/google.js`: base
+  `https://generativelanguage.googleapis.com/v1beta`, api
+  `google-generative-ai`). That api hands the caller's `fetch` and the key to
+  `@google/genai` (`dist/api/google-generative-ai.js:270-282`), which sends
+  the key as `x-goog-api-key`.
+
+The real-host tests for OpenCode 2 and Pi run a plain Gemini turn and a
+two-turn tool call against a stand-in Google origin: the vault key reaches it
+only in `x-goog-api-key`, and the second request carries the host's
+`thoughtSignature` back.
+
 ## Meta: the served token's expiry
 
 `oauth:meta` is an OAuth row. The vault serves a minted Meta inference key for
@@ -461,6 +543,7 @@ select the provider either.
 | `oauth:xai` | `xai` | `llm-provider,xai-native` | xai on every host; on OpenCode 2 over WebSocket by default, with guarded HTTP fallback |
 | `apikey:opencode-go` | `opencode-go` | `llm-provider` | opencode-go on every host, bearer models only |
 | `apikey:opencode-zen` | `opencode` | `llm-provider` | opencode on OpenCode 1 and Pi, bearer models only; refused `not-on-this-host` on OpenCode 2 |
+| `apikey:google` | `google` | `llm-provider` | google-platform on every host (auth method `apikey`); a Google row with auth method `antigravity` stays antigravity-auth's (`not-mine`) |
 
 Each row must also carry an auth method and be enabled and active in the
 vault; a read row without `authMethod` is unknown and refused as
@@ -473,7 +556,8 @@ dedicated plugin may own later. The design does not reserve them: the plugin
 reads one grant on `category:llm-provider` and classifies by auth method and
 provider id (design sections 4.1-4.2), and its reserved set is the provider
 ids the installed dedicated plugins register (`openai`, `openai-codex`,
-`anthropic`, `anthropic-platform`, `google`, design section 10). No dedicated
+`anthropic`, `anthropic-platform`, design section 10), plus `google` for every
+row that is not an API key (see "Google: google-platform"). No dedicated
 Meta or xAI plugin exists, so these rows are served. When one is added, its
 provider id joins the reserved set (design section 10: "reviewed when a
 dedicated plugin is added"), and the rows then show as `reserved-provider`.

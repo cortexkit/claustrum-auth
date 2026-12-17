@@ -72,6 +72,8 @@ function refusalText(
   switch (code) {
     case 'origin-refused':
       return originText(provider, origins)
+    case 'api-refused':
+      return `claustrum-auth plugin: the vault key for ${provider} is only sent to Gemini's generateContent API; this request uses another API, so it was not sent.`
     case 'placement-refused':
       return placementText(provider, 'a header other than Authorization')
     case 'account-missing':

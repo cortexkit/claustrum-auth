@@ -19,6 +19,7 @@ import {
   startupRefusal,
   startupStep,
   startupSync,
+  supportedProviders,
   transitionActivation,
   unsavedRosterCause,
   vaultMenuText,
@@ -62,7 +63,13 @@ import {
   unsavedRosterText,
   usage,
 } from './messages.js'
-import { type BearerApi, bearerApi, ownedModels } from './models.js'
+import {
+  bearerApi,
+  googleApi,
+  mirroredModels,
+  ownedModels,
+  type ServedApi,
+} from './models.js'
 
 export type ClaustrumCore = ReturnType<typeof createCore>
 export interface PiExtensionOptions {
@@ -71,6 +78,11 @@ export interface PiExtensionOptions {
   connect?: () => Promise<ClaustrumScopedClient>
   /** How often vault mode and routable accounts are checked again. */
   syncIntervalMs?: number
+  /**
+   * The table `createCore` serves, read for the providers the plugin adds to
+   * Pi itself (`mirror`); the production entry serves the shipped table.
+   */
+  table?: readonly ProviderEntry[]
 }
 
 type Authority = 'host' | 'vault' | 'local' | 'unreadable'
@@ -78,7 +90,7 @@ type Authority = 'host' | 'vault' | 'local' | 'unreadable'
 interface Served {
   provider: string
   entry: ProviderEntry
-  api: BearerApi
+  api: ServedApi
   placeholder: string
   slot: PiSlot
   consumer: ClaustrumConsumer
@@ -287,10 +299,13 @@ class PiRuntime {
   #register(served: Served, form: 'available' | 'owned') {
     if (form === 'owned' && served.registered !== 'owned') {
       // Read the composed models while the available form (or nothing) is
-      // registered; the owned form replaces them.
-      served.models = startupSync('pi-models', () =>
+      // registered; the owned form replaces them. A provider the plugin adds
+      // itself has none before its first registration and keeps the models
+      // it was added with.
+      const composed = startupSync('pi-models', () =>
         this.#ctx.modelRegistry.getAll(),
       ).filter((model) => model.provider === served.provider)
+      if (composed.length || !served.entry.mirror) served.models = composed
     }
     // Pi merges a re-registration over the previous one and keeps any field it
     // omits, so registering without `models` would keep the owned list. Only
@@ -300,14 +315,23 @@ class PiRuntime {
       startupSync('pi-register', () =>
         this.#pi.unregisterProvider(served.provider),
       )
+    const mirror = served.entry.mirror
     startupSync('pi-register', () =>
       this.#pi.registerProvider(served.provider, {
         api: served.api,
         streamSimple: (model, context, options) =>
           this.stream(served, model, context, options),
-        ...(form === 'owned'
-          ? { models: ownedModels(served.models, served.api) }
-          : {}),
+        // Pi has no catalog entry for a mirrored provider, so even its
+        // available form brings the name, base URL and models.
+        ...(mirror
+          ? {
+              name: mirror.name,
+              baseUrl: mirror.baseURL,
+              models: ownedModels(served.models, served.api),
+            }
+          : form === 'owned'
+            ? { models: ownedModels(served.models, served.api) }
+            : {}),
       }),
     )
     served.registered = form
@@ -647,10 +671,21 @@ async function startRuntime(
     models.push(model)
     byProvider.set(model.provider, models)
   }
-  const apis = new Map<string, BearerApi>()
+  const apis = new Map<string, ServedApi>()
   for (const [provider, models] of byProvider) {
     const api = bearerApi(models)
     if (api) apis.set(provider, api)
+  }
+  // A provider Pi has no catalog entry for joins the catalog when Pi's own
+  // provider it mirrors has models to copy. A registration of it that Pi
+  // still holds from an earlier session is replaced, not read back.
+  const mirrored = new Map<string, Model<Api>[]>()
+  for (const entry of options.table ?? supportedProviders) {
+    const provider = entry.hosts.pi
+    const models = mirroredModels(entry, [...byProvider.values()].flat())
+    if (!provider || !models.length) continue
+    mirrored.set(provider, models)
+    apis.set(provider, googleApi)
   }
   const core = startupSync('pi-state', () =>
     options.createCore({
@@ -691,7 +726,7 @@ async function startRuntime(
       }),
       consumer,
       state: initialActivation('pi', flags.get(provider)),
-      models: byProvider.get(provider) ?? [],
+      models: mirrored.get(provider) ?? byProvider.get(provider) ?? [],
       marks: new Map(),
     })
   }

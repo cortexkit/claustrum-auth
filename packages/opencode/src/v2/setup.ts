@@ -37,6 +37,7 @@ import {
   unsavedRosterText,
   vaultOffText,
 } from './messages.ts'
+import { addMirror } from './mirror.ts'
 
 /** The login method id every served provider gets on OpenCode 2. */
 export const vaultMethodId = 'claustrum-auth'
@@ -201,6 +202,15 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
   }
 
   try {
+    // A provider no catalog carries is added to the host's own registry
+    // first, so the host offers it and `catalogFacts` finds it.
+    const mirrored = entries.filter((entry) => entry.mirror)
+    if (mirrored.length) {
+      const added = await ctx.provider.transform((editor) => {
+        for (const entry of mirrored) addMirror(editor, entry)
+      })
+      disposers.push(() => added.dispose())
+    }
     const registration = await ctx.command.transform((editor) => {
       editor.add({
         name: command.slice(1),
@@ -305,7 +315,10 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
         adapter,
         {
           gateOnPlaceholder: {
+            // The one header the entry's driver puts the key in.
             credential(headers) {
+              if (entry.placement === 'x-goog-api-key')
+                return headers.get('x-goog-api-key') ?? undefined
               const value = headers.get('authorization')
               return value?.startsWith('Bearer ')
                 ? value.slice('Bearer '.length)

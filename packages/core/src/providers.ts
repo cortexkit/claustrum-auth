@@ -53,7 +53,23 @@ export interface ProviderEntry {
   accountPath?: readonly string[]
   chargeBasis?: 'subscription_included' | 'metered_api'
   billing?: BillingSemantics
+  // The one header the host's driver puts the key in. `bearer` (the default)
+  // is `Authorization: Bearer`; `x-goog-api-key` is Google's own key header,
+  // used only by the entry for Google's Gemini API.
+  placement?: Placement
+  // Set for a provider no host catalog carries under this id: the plugin adds
+  // it to each host itself, named `mirror.name`, with the models of the
+  // host's own provider `mirror.provider` (minus ids starting with one of
+  // `mirror.skipPrefixes`) and the base URL `mirror.baseURL`, driven by that
+  // provider's native driver.
+  mirror?: {
+    provider: string
+    name: string
+    baseURL: string
+    skipPrefixes?: readonly string[]
+  }
 }
+export type Placement = 'bearer' | 'x-goog-api-key'
 export interface HostFacts {
   host: Host
   catalog: readonly string[]
@@ -71,10 +87,11 @@ export interface HostFacts {
 //
 // Origins are the API hosts the provider's own documentation names. A path is
 // never part of an origin, so `https://api.deepseek.com` also covers requests
-// to `/v1/chat/completions`. Every host in the table sends the credential as
-// `Authorization: Bearer`: Pi registers only providers whose models use
-// `openai-completions` or `openai-responses`, and OpenCode passes the key to
-// the provider's bearer driver.
+// to `/v1/chat/completions`. Every entry but one sends the credential as
+// `Authorization: Bearer`: Pi registers those only for providers whose models
+// use `openai-completions` or `openai-responses`, and OpenCode passes the key
+// to the provider's bearer driver. The exception is `google-platform`, whose
+// drivers send Google's API key in `x-goog-api-key` (`placement`).
 //
 // Sources per entry are recorded in `docs/providers.md`, with the exact page
 // each one was taken from.
@@ -306,14 +323,60 @@ export const supportedProviders: readonly ProviderEntry[] = [
     class: 'A',
     origins: ['https://opencode.ai'],
   },
+  {
+    // Google's Gemini API with an AI Studio key (vault row `apikey:google`).
+    // No host catalog has this id: the plugin adds it next to the host's own
+    // `google` provider, which antigravity-auth keeps. The key goes only in
+    // `x-goog-api-key`, never in `?key=` (docs/providers.md, "Google").
+    service: 'google-platform',
+    // Pay-as-you-go API key: https://ai.google.dev/gemini-api/docs/billing
+    chargeBasis: 'metered_api',
+    // usageMetadata: https://ai.google.dev/api/generate-content#UsageMetadata
+    billing: {
+      input: ['usageMetadata.promptTokenCount'],
+      output: ['usageMetadata.candidatesTokenCount'],
+      cacheRead: ['usageMetadata.cachedContentTokenCount'],
+      reasoning: ['usageMetadata.thoughtsTokenCount'],
+      promptIncludesCache: true,
+      reasoningIncludedInOutput: false,
+    },
+    ids: ['google'],
+    hosts: {
+      opencode1: 'google-platform',
+      opencode2: 'google-platform',
+      pi: 'google-platform',
+    },
+    class: 'A',
+    origins: ['https://generativelanguage.googleapis.com'],
+    placement: 'x-goog-api-key',
+    mirror: {
+      provider: 'google',
+      name: 'Google Platform',
+      baseURL: 'https://generativelanguage.googleapis.com/v1beta',
+      // antigravity-auth's own models, and the Deep Research agents, which
+      // models.dev (https://models.opencode.ai/experimental/v2.0/api.json,
+      // `$.google.models`) offers only through the Interactions API.
+      skipPrefixes: ['antigravity-', 'deep-research-'],
+    },
+  },
 ]
 export const reservedProviders = [
   'openai',
   'openai-codex',
   'anthropic',
   'anthropic-platform',
-  'google',
 ] as const
+// Fleet ids a dedicated plugin keeps unless the row is an API key:
+// antigravity-auth owns Google logins, and claustrum-auth serves Google's API
+// key as `google-platform`.
+export const reservedUnlessApiKey = ['google'] as const
+
+// The provider name routing asks and reports use for a host provider id.
+// `google-platform` exists only on the hosts; fleet routing and billing know
+// the service as `google`, with the plain model id.
+export function routingProviderName(provider: string): string {
+  return provider === 'google-platform' ? 'google' : provider
+}
 export const refusalCodes = [
   'no-auth-method',
   'unmapped',
@@ -341,7 +404,7 @@ export function classifyRow(
   )
     return { kind: 'not-mine' }
   const entry = row.providerIds.length
-    ? entryForFleetIds(row.providerIds, table)
+    ? entryForFleetIds(row.providerIds, row.authMethod, table)
     : table.find((candidate) =>
         candidate.credentialIds?.includes(row.credentialId),
       )
@@ -361,9 +424,16 @@ export function classifyRow(
 // 401 ambiguous (design section 4.3), so they are refused, not split.
 function entryForFleetIds(
   providerIds: readonly string[],
+  authMethod: string,
   table: readonly ProviderEntry[],
 ): ProviderEntry | RefusalCode {
-  if (providerIds.some((id) => reservedProviders.some((r) => r === id)))
+  if (
+    providerIds.some(
+      (id) =>
+        reservedProviders.some((r) => r === id) ||
+        (authMethod !== 'apikey' && reservedUnlessApiKey.some((r) => r === id)),
+    )
+  )
     return 'reserved-provider'
   const entries = providerIds.map((id) =>
     table.find((entry) => entry.ids.includes(id)),

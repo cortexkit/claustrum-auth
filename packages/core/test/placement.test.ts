@@ -4,10 +4,17 @@ import {
   checkPlacement,
   createFetch,
   fixtureEntries,
+  type ProviderEntry,
   servingCallbacks,
   supportedProviders,
 } from '../test-entry.ts'
-import { bearer, harness, placeholder, row } from './fakes.ts'
+import {
+  bearer,
+  harness,
+  placeholder,
+  row,
+  withProviderHarness,
+} from './fakes.ts'
 
 test('placement counts every carrier before any vault read or request edit', async () => {
   const h = await harness()
@@ -315,4 +322,172 @@ test('class B rewrites from the served assertion after authorize and only then p
       headers: bearer,
     }),
   ).rejects.toMatchObject({ code: 'account-path-invalid' })
+})
+
+const google = supportedProviders.find(
+  (entry) => entry.service === 'google-platform',
+) as ProviderEntry
+const gemini =
+  'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse'
+const googleKey = { 'x-goog-api-key': placeholder }
+const googleRow = row('apikey:google', { providerIds: ['google'] })
+
+test('google-platform refuses every carrier but x-goog-api-key, any key in the query, and other origins, before any vault read', async () => {
+  await withProviderHarness([googleRow], 'pi', google, async (h) => {
+    let sends = 0
+    const options = { entry: google, placeholder, consumer: h.consumer }
+    const fetch = createFetch({
+      ...options,
+      host: 'pi',
+      fetch: async () => {
+        sends++
+        return new Response('ok')
+      },
+    })
+    const callbacks = servingCallbacks(options)
+    const refused = async (
+      url: string,
+      headers: Record<string, string>,
+      code: string,
+    ) => {
+      await expect(fetch(url, { headers })).rejects.toMatchObject({ code })
+      await expect(
+        callbacks.request(new URL(url), new Headers(headers)),
+      ).rejects.toMatchObject({ code })
+    }
+    for (const headers of [
+      bearer,
+      { ...bearer, ...googleKey },
+      { 'x-goog-api-key': `${placeholder}x` },
+      { 'x-goog-api-key': `Bearer ${placeholder}` },
+      { 'x-api-key': placeholder },
+      { ...googleKey, 'x-extra': placeholder },
+    ] as Record<string, string>[])
+      await refused(gemini, headers, 'placement-refused')
+    for (const query of [
+      `&key=${placeholder}`,
+      '&key=user-key',
+      '&KEY=user-key',
+      '&api_key=user-key',
+      '&access_token=user-token',
+    ]) {
+      await refused(`${gemini}${query}`, googleKey, 'placement-refused')
+    }
+    // The placeholder in the query alone is a misplaced key, not a foreign
+    // request.
+    await refused(`${gemini}&key=${placeholder}`, {}, 'placement-refused')
+    for (const url of [
+      'http://generativelanguage.googleapis.com/v1beta/models/m:generateContent',
+      'https://generativelanguage.googleapis.com:8443/v1beta/models/m:generateContent',
+      'https://aiplatform.googleapis.com/v1/models/m:generateContent',
+      'https://user@generativelanguage.googleapis.com/v1beta/models/m:generateContent',
+    ])
+      await refused(url, googleKey, 'origin-refused')
+    // Only Gemini's generateContent API is served: Interactions and every
+    // other API of the origin are refused, still before any vault read.
+    for (const path of [
+      '/v1beta/interactions',
+      '/v1beta/interactions/abc',
+      '/v1beta/models/m:countTokens',
+      '/v1beta/models/m:embedContent',
+      '/v1beta/models',
+    ])
+      await refused(
+        `https://generativelanguage.googleapis.com${path}`,
+        googleKey,
+        'api-refused',
+      )
+    expect(h.reads).toEqual([])
+    expect(sends).toBe(0)
+  })
+})
+
+test('google-platform sends the vault key only in x-goog-api-key and drops Authorization', async () => {
+  await withProviderHarness([googleRow], 'pi', google, async (h) => {
+    const sent: Request[] = []
+    const fetch = createFetch({
+      entry: google,
+      placeholder,
+      consumer: h.consumer,
+      host: 'pi',
+      fetch: async (input) => {
+        sent.push(input as Request)
+        return new Response('ok')
+      },
+    })
+    const secret = h.secretOf('apikey:google')
+    const response = await fetch(gemini, {
+      method: 'POST',
+      headers: {
+        ...googleKey,
+        authorization: 'Bearer not-for-google',
+        'content-type': 'application/json',
+      },
+      body: '{"contents":[]}',
+    })
+    expect(await response.text()).toBe('ok')
+    expect(sent).toHaveLength(1)
+    const request = sent[0] as Request
+    expect(request.url).toBe(gemini)
+    expect(request.headers.get('x-goog-api-key')).toBe(secret)
+    expect(request.headers.get('authorization')).toBeNull()
+    expect(
+      [...request.headers].filter(([, value]) => value.includes(secret)),
+    ).toEqual([['x-goog-api-key', secret]])
+    expect(await request.text()).toBe('{"contents":[]}')
+    // The OpenCode 2 callbacks place the key the same way.
+    const holder = await servingCallbacks({
+      entry: google,
+      placeholder,
+      consumer: h.consumer,
+    }).request(
+      new URL(gemini),
+      new Headers({ ...googleKey, authorization: 'Bearer not-for-google' }),
+    )
+    expect(holder?.url.href).toBe(gemini)
+    expect(holder?.headers.get('x-goog-api-key')).toBe(secret)
+    expect(holder?.headers.has('authorization')).toBe(false)
+    // A request without the placeholder is the user's own and passes as is.
+    let foreign: unknown[] = []
+    const passthrough = createFetch({
+      entry: google,
+      placeholder,
+      consumer: h.consumer,
+      fetch: async (...args) => {
+        foreign = args
+        return new Response('foreign')
+      },
+    })
+    const init = { headers: { 'x-goog-api-key': 'user-key' } }
+    await passthrough(`${gemini}&key=user-key`, init)
+    expect(foreign).toEqual([`${gemini}&key=user-key`, init])
+    expect(h.reads).toEqual(['apikey:google', 'apikey:google'])
+  })
+})
+
+test('a bearer entry still owns only Authorization: Bearer', () => {
+  expect(
+    checkPlacement(
+      new URL('https://fixture.invalid'),
+      new Headers(bearer),
+      placeholder,
+      fixtureEntries[0],
+    ),
+  ).toBe('bearer')
+  expect(
+    checkPlacement(
+      new URL(gemini),
+      new Headers(googleKey),
+      placeholder,
+      google,
+    ),
+  ).toBe('x-goog-api-key')
+  expect(() =>
+    checkPlacement(
+      new URL('https://fixture.invalid'),
+      new Headers(googleKey),
+      placeholder,
+      fixtureEntries[0],
+    ),
+  ).toThrow('placement-refused')
 })
