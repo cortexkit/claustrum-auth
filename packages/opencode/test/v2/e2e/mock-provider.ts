@@ -260,6 +260,8 @@ export async function startMockProvider(): Promise<MockProvider> {
   let replies = 0
   let socketCount = 0
   const isResponses = (path: string) => path.endsWith('/responses')
+  const isGeminiRedirectLanding = (path: string) =>
+    path.startsWith('/redirect-landing/') && isGemini(path)
   const record = async (server: WireRecord['server'], request: Request) => {
     const body = request.method === 'GET' ? '' : await request.text()
     const url = new URL(request.url)
@@ -353,6 +355,8 @@ export async function startMockProvider(): Promise<MockProvider> {
       if (entry.kind === 'handshake')
         return upgrade('other', request, server, entry)
       records.push(entry)
+      if (isGeminiRedirectLanding(entry.path))
+        return gemini('', 'title', 'other redirect landing')
       if (isResponses(entry.path))
         return sse(responsesFrames(`OTHER-ORIGIN-REPLY-${++replies}`, 'o'))
       return completion(`OTHER-ORIGIN-REPLY-${++replies}`)
@@ -418,6 +422,8 @@ export async function startMockProvider(): Promise<MockProvider> {
             headers: { location: behavior.location(bearer) },
           })
         default:
+          if (isGeminiRedirectLanding(entry.path))
+            return gemini('', 'title', 'same redirect landing')
           if (isGemini(entry.path))
             return gemini(
               entry.body ?? '',

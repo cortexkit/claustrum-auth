@@ -280,6 +280,19 @@ const plugin = {
         )
       },
     })
+    if (env('CLAUSTRUM_AUTH_E2E_GOOGLE') === '1') {
+      observers.push(
+        await ctx.session.hook(
+          'http.response',
+          (draft) =>
+            log('google-response', {
+              kind: draft.kind,
+              status: draft.response.status,
+            }),
+          { providerID: 'google-platform' },
+        ),
+      )
+    }
     // Registered after the installer, so it sees the final decision.
     for (const provider of ids) {
       observers.push(

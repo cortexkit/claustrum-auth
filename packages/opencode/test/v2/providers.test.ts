@@ -24,7 +24,11 @@ async function login(host: FakeHost, provider: string) {
 }
 
 async function send(host: FakeHost, provider: string, request: Request) {
-  return trigger(host, 'http.request', { ...scope(provider), request })
+  return trigger(host, 'http.request', {
+    ...scope(provider),
+    request,
+    response: undefined as Response | undefined,
+  })
 }
 
 // The catalog records a host reports for a table: one provider per entry it
@@ -143,11 +147,26 @@ test.each(
       })
       const credential = vaultRow.id
       const table = [entry]
+      const google = entry.placement === 'x-goog-api-key'
+      const seen: {
+        request: Request
+        headers: Headers
+        redirect?: RequestRedirect
+      }[] = []
       const { host, vault, lastCore } = await startServer({
         rows: [vaultRow],
         catalog: opencode2Catalog(table),
         table,
         clock,
+        fetchHeaderKey: async (request, init) => {
+          seen.push({
+            request,
+            headers: new Headers(request.headers),
+            redirect: init.redirect,
+          })
+          expect(await request.text()).toBe('{}')
+          return new Response('mock')
+        },
       })
       expect(await login(host, provider)).toMatchObject({
         type: 'oauth',
@@ -157,7 +176,6 @@ test.each(
       expect(lastCore()?.consumers.size).toBe(1)
       // google-platform's driver sends Google's key header to Gemini's
       // generateContent path; every other entry, a bearer to chat completions.
-      const google = entry.placement === 'x-goog-api-key'
       const path = google
         ? '/v1beta/models/m:streamGenerateContent'
         : '/v1/chat/completions'
@@ -173,12 +191,24 @@ test.each(
       clock.mark('served request')
       expect([
         provider,
-        sent.request.headers.get(google ? 'x-goog-api-key' : 'authorization'),
+        google
+          ? seen[0]?.headers.get('x-goog-api-key')
+          : sent.request.headers.get('authorization'),
       ]).toEqual([
         provider,
         google ? `secret-${credential}-1` : `Bearer secret-${credential}-1`,
       ])
-      if (google) expect(sent.request.headers.has('authorization')).toBe(false)
+      if (google) {
+        expect(seen).toHaveLength(1)
+        expect(seen[0]?.request).toBe(sent.request)
+        expect(seen[0]?.redirect).toBe('manual')
+        expect(seen[0]?.headers.has('authorization')).toBe(false)
+        expect(sent.request.headers.has('x-goog-api-key')).toBe(false)
+        expect(await sent.response?.text()).toBe('mock')
+      } else {
+        expect(seen).toEqual([])
+        expect(sent.response).toBeUndefined()
+      }
       expect(vault.reads).toEqual([credential])
       for (const lookalike of [
         `${origin.protocol}//${origin.hostname}.example`,
@@ -204,6 +234,61 @@ test.each(
   },
   20_000,
 )
+
+test('Google header dispatch preserves the body stream and abort signal and refuses hosts without the response field', async () => {
+  const provider = 'google-platform'
+  const entry = supportedProviders.find((item) => item.service === provider)
+  if (!entry) throw new Error('missing google-platform')
+  const account = vaultRowFor(entry)
+  const abort = new AbortController()
+  const chunks = 128
+  const chunk = new TextEncoder().encode('stream body')
+  let pulls = 0
+  const { host, vault } = await startServer({
+    rows: [account],
+    catalog: [{ id: provider }],
+    table: [entry],
+    fetchHeaderKey: async (request) => {
+      // The runtime may prefetch a chunk when it transfers the body through
+      // a Request constructor, but dispatch must not wait for the full body.
+      expect(pulls).toBeLessThan(chunks)
+      expect(await request.text()).toBe('stream body'.repeat(chunks))
+      abort.abort()
+      expect(request.signal.aborted).toBe(true)
+      return new Response('ok')
+    },
+  })
+  const url = `${entry.origins[0]}/v1beta/models/m:streamGenerateContent`
+  const headers = { 'x-goog-api-key': placeholderSecret(provider) }
+  await expect(
+    trigger(host, 'http.request', {
+      ...scope(provider),
+      request: new Request(url, { headers }),
+    }),
+  ).rejects.toMatchObject({ code: 'placement-refused' })
+  expect(vault.reads).toEqual([])
+  const init = {
+    method: 'POST',
+    headers,
+    signal: abort.signal,
+    duplex: 'half',
+    body: new ReadableStream(
+      {
+        pull(controller) {
+          pulls++
+          controller.enqueue(chunk)
+          if (pulls === chunks) controller.close()
+        },
+      },
+      { highWaterMark: 0 },
+    ),
+  }
+  expect(
+    await (await send(host, provider, new Request(url, init))).response?.text(),
+  ).toBe('ok')
+  expect(pulls).toBe(chunks)
+  expect(vault.reads).toEqual([account.id])
+})
 
 test('a provider the host catalog does not hold gets no login method account', async () => {
   const { host } = await startServer({

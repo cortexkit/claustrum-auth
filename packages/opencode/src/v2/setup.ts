@@ -1,4 +1,5 @@
 import {
+  ClaustrumAuthError,
   type CoreLimits,
   command,
   type HostFacts,
@@ -6,6 +7,7 @@ import {
   type MenuHub,
   type ProviderEntry,
   pluginId,
+  redactError,
   reservedProviders,
   type ServingConsumer,
   unsavedRosterCause,
@@ -62,6 +64,8 @@ export interface ServerDeps {
   now?: () => number
   /** Errors that never reach the host: discovery, 401 reports. */
   onError?: (error: unknown) => void
+  /** Test seam for the HTTP transport used by dedicated key headers. */
+  fetchHeaderKey?: (request: Request, init: RequestInit) => Promise<Response>
   /** Test seam: sees every installation the entry makes. */
   observe?: (
     provider: string,
@@ -281,6 +285,20 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
       })
       disposers.push(() => adapter.dispose())
       const scoped = { providerID: provider }
+      const keyHeader =
+        entry.placement === 'bearer' ? undefined : entry.placement
+      const manual = new WeakSet<object>()
+      const credential = (headers: Headers) => {
+        if (keyHeader) return headers.get(keyHeader) ?? undefined
+        const value = headers.get('authorization')
+        return value?.startsWith('Bearer ')
+          ? value.slice('Bearer '.length)
+          : undefined
+      }
+      const refusePlacement = () => {
+        latestRefusal.set(provider, 'placement-refused')
+        return new ClaustrumAuthError('placement-refused')
+      }
       // Registered before the installer, whose hooks the host runs after
       // these: an owned handshake's origin is checked here, before any
       // account is chosen or the vault read; an HTTP request of the same
@@ -306,6 +324,15 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
         'http.request',
         (draft) => {
           handshakes.pending.delete(socketKey(draft.sessionID, draft.kind))
+          if (
+            keyHeader &&
+            credential(draft.request.headers) === placeholderSecret(provider)
+          ) {
+            // Older hosts cannot accept a response in this hook. Refuse
+            // before the installer reads a key the host might redirect.
+            if (!Object.hasOwn(draft, 'response')) throw refusePlacement()
+            manual.add(draft)
+          }
         },
         scoped,
       )
@@ -315,15 +342,7 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
         adapter,
         {
           gateOnPlaceholder: {
-            // The one header the entry's driver puts the key in.
-            credential(headers) {
-              if (entry.placement === 'x-goog-api-key')
-                return headers.get('x-goog-api-key') ?? undefined
-              const value = headers.get('authorization')
-              return value?.startsWith('Bearer ')
-                ? value.slice('Bearer '.length)
-                : undefined
-            },
+            credential,
             refuseMisplaced: (header) => {
               latestRefusal.set(provider, 'placement-refused')
               return placementText(provider, header)
@@ -332,6 +351,38 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
         },
       )
       disposers.push(() => installation.dispose())
+      if (keyHeader) {
+        const send = await ctx.session.hook(
+          'http.request',
+          async (draft) => {
+            if (!manual.delete(draft)) return
+            const request = draft.request
+            const secret = request.headers.get(keyHeader)
+            if (!secret || secret === placeholderSecret(provider))
+              throw refusePlacement()
+            try {
+              // The native host transport discards Request.redirect. A
+              // supplied response skips that transport and still runs its
+              // response hooks with the installer's original Request.
+              const response = await (deps.fetchHeaderKey ?? globalThis.fetch)(
+                request,
+                {
+                  redirect: 'manual',
+                },
+              )
+              Object.assign(draft, { response })
+            } catch (error) {
+              throw redactError(error, [secret])
+            } finally {
+              // Keep its identity for the response hooks, but never leave a
+              // served key on a Request the native transport could send.
+              request.headers.delete(keyHeader)
+            }
+          },
+          scoped,
+        )
+        disposers.push(() => send.dispose())
+      }
       // Registered after the installer, which reads each frame as the
       // provider sent it; the host's driver then sees it without the key.
       const receiveHook = await ctx.session.hook(

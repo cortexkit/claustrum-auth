@@ -297,6 +297,7 @@ export async function startServer(
     hosted?: 'missing' | 'relay'
     table?: readonly ProviderEntry[]
     now?: () => number
+    fetchHeaderKey?: ServerDeps['fetchHeaderKey']
     observe?: ServerDeps['observe']
     beforeDispose?: () => Promise<unknown>
     /**
@@ -422,6 +423,7 @@ export async function startServer(
   let core: ReturnType<typeof createTestCore> | undefined
   const deps: ServerDeps = {
     now: options.now,
+    fetchHeaderKey: options.fetchHeaderKey,
     observe: options.observe,
     table: options.table ?? table,
     authority: options.hosted

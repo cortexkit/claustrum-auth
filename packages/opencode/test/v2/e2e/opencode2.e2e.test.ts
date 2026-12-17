@@ -744,6 +744,98 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
       },
     )
   })
+  test('google-platform returns both 307 responses without sending the vault key on a redirect', async () => {
+    const credentialId = 'apikey:google'
+    await scenario(
+      [{ id: credentialId, providerIds: ['google'] }],
+      async (run) => {
+        expect((await run.login('google-platform')).exit).toBe(0)
+        const listed = new URL('/api/model', run.serverURL)
+        listed.searchParams.set('location[directory]', run.project)
+        const models = modelsOf(
+          await run.api('GET', `${listed.pathname}${listed.search}`),
+          'google-platform',
+        )
+        const model = models.find((id) => id.includes('flash')) ?? models[0]
+        if (!model) throw new Error('no models listed for google-platform')
+        const secret = run.vault.secret(credentialId)
+        const observations = []
+        for (const [label, origin] of [
+          ['cross', run.mock.otherURL],
+          ['same', run.mock.url],
+        ]) {
+          const firstEvent = run.events('google-response').length
+          const path = `/redirect-landing/${label}/v1beta/models/m:streamGenerateContent`
+          run.mock.next({
+            type: 'redirect',
+            status: 307,
+            location: () => `${origin}${path}`,
+          })
+          await run.cli(`turn google-platform ${label}-origin redirect`, [
+            'run',
+            '--server',
+            run.serverURL,
+            '--format',
+            'json',
+            '--model',
+            `google-platform/${model}`,
+            'Say hello.',
+          ])
+          const responses = run.events('google-response').slice(firstEvent)
+          observations.push({
+            label,
+            landings: run.mock.records
+              .filter((record) => record.path === path)
+              .map(({ server }) => server),
+            status: responses.find(({ kind }) => kind === 'primary')?.status,
+          })
+        }
+        const redirects = run.mock.records.filter(
+          (record) => record.behavior === 'redirect',
+        )
+        expect(
+          redirects.map(({ headers }) =>
+            new Map(headers).get('x-goog-api-key'),
+          ),
+        ).toEqual([secret, secret])
+        expect(observations).toEqual([
+          { label: 'cross', landings: [], status: 307 },
+          { label: 'same', landings: [], status: 307 },
+        ])
+        const reports = readFileSync(
+          path.join(run.root, 'billing.jsonl'),
+          'utf8',
+        )
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line))
+        expect(
+          reports.filter(
+            (row) => row.request_kind === 'primary' && row.status === 307,
+          ),
+        ).toEqual(
+          Array.from({ length: 2 }, () =>
+            expect.objectContaining({
+              provider: 'google',
+              credential_id: credentialId,
+              outcome: 'failed',
+            }),
+          ),
+        )
+        run.mustNotLeak(secret)
+      },
+      {
+        beforeStart: async (run) => {
+          run.env.CLAUSTRUM_AUTH_E2E_GOOGLE = '1'
+          run.env.CLAUSTRUM_AUTH_E2E_BILLING = path.join(
+            run.root,
+            'billing.jsonl',
+          )
+        },
+      },
+    )
+  })
+
   beforeAll(async () => {
     scratch = await mkdtemp(path.join(tmpdir(), 'claustrum-auth-oc2-cli-'))
     const cliDir = REUSE_CLI_DIR ?? path.join(scratch, 'cli')

@@ -52,16 +52,19 @@ provider is vault-owned. See [provider details](providers.md).
   It follows only same-origin redirects, rechecking the destination before
   each send, and limits the redirect chain. It does not follow a cross-origin
   redirect or a redirect URL containing the served key.
-- **OpenCode 2 HTTP:** the plugin checks the request's origin before key
-  replacement, then uses the host's HTTP transport, which follows redirects.
-  OpenCode 2.2.0 drops the plugin's request to handle redirects manually, and
-  no plugin hook can restore it. A cross-origin redirect reaches the other
+- **OpenCode 2 HTTP with a dedicated key header (`x-goog-api-key`):** the
+  plugin checks placement, origin and API path before reading the vault, then
+  sends the request once using `globalThis.fetch` with manual redirects. The
+  host receives the response, including a 3xx, without following a redirect.
+  A host that cannot accept a response in its request hook is refused before
+  the vault is read.
+- **OpenCode 2 HTTP with Bearer authentication:** the plugin checks the
+  request's origin before replacing the key, then uses the host's HTTP
+  transport, which follows redirects. A cross-origin redirect reaches the other
   origin without the `Authorization` header, and a same-origin redirect keeps
   it. If the provider puts the served key in the redirect address itself, that
   address carries the key to the other origin. Only an allowlisted provider
-  can send such a redirect, and it already holds the key. The plugin cannot
-  prevent this on OpenCode 2 until the host keeps the redirect setting
-  ([OpenCode issue #61272](https://github.com/anomalyco/opencode/issues/61272)).
+  can send such a redirect, and it already holds the key.
 - **OpenCode 2 xAI WebSocket:** the plugin checks the handshake against the
   separate `wss://api.x.ai` allowlist before reading the vault, and checks that
   the URL has not changed before writing the key. The pinned host follows no

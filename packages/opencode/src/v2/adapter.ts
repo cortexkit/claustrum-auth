@@ -722,7 +722,14 @@ export function createVaultAdapter(
           )
       }
       try {
-        const outgoing = await rebuild(request, served.url, served.headers)
+        // Dedicated header requests are sent directly by the HTTP hook. They
+        // keep the host's body stream and abort signal instead of buffering.
+        const outgoing =
+          options.entry.placement &&
+          options.entry.placement !== 'bearer' &&
+          served.url.href === request.url
+            ? new Request(request, { headers: served.headers })
+            : await rebuild(request, served.url, served.headers)
         if (holder) holder.sentAt = now()
         return outgoing
       } catch (error) {
