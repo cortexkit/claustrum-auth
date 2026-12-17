@@ -65,7 +65,6 @@ import {
 } from './messages.js'
 import {
   bearerApi,
-  googleApi,
   mirroredModels,
   ownedModels,
   type ServedApi,
@@ -326,7 +325,7 @@ class PiRuntime {
         ...(mirror
           ? {
               name: mirror.name,
-              baseUrl: mirror.baseURL,
+              baseUrl: mirror.piBaseURL ?? mirror.baseURL,
               models: ownedModels(served.models, served.api),
             }
           : form === 'owned'
@@ -676,16 +675,17 @@ async function startRuntime(
     const api = bearerApi(models)
     if (api) apis.set(provider, api)
   }
-  // Mirror the built-in Google catalog, not the live registry: an extension
-  // such as antigravity-auth can replace the live Google model list.
-  const googleModels = getModels('google')
+  // Mirror Pi's built-in catalog, not the live registry: an extension such
+  // as antigravity-auth can replace the live model list of the provider.
   const mirrored = new Map<string, Model<Api>[]>()
   for (const entry of options.table ?? supportedProviders) {
     const provider = entry.hosts.pi
-    const models = mirroredModels(entry, googleModels)
-    if (!provider || !models.length) continue
+    const mirror = entry.mirror
+    if (!provider || !mirror) continue
+    const models = mirroredModels(entry, getModels(mirror.provider))
+    if (!models.length) continue
     mirrored.set(provider, models)
-    apis.set(provider, googleApi)
+    apis.set(provider, mirror.piApi)
   }
   const core = startupSync('pi-state', () =>
     options.createCore({

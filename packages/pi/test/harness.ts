@@ -24,6 +24,10 @@ import os from 'node:os'
 import path from 'node:path'
 import type { ScopedInventoryRow } from '@cortexkit/claustrum-client'
 import { writeJsonAtomic } from '@cortexkit/common-auth/fs'
+import {
+  anthropicStream,
+  responsesToolEvents,
+} from '../../core/test/platform-wire.ts'
 import { apiKeyRow } from '../../core/test/vault-rows.ts'
 import { windowsProcesses } from '../../opencode/test/v2/e2e/windows-processes.ts'
 import { buildPiBundle } from '../build.ts'
@@ -385,6 +389,8 @@ export async function mockProvider() {
     response.end(JSON.stringify(body))
   }
   let secondOrigin = ''
+  let platformRequests = 0
+  let refusePlatform = false
   const ok = (request: SeenRequest, response: ServerResponse) =>
     request.path.endsWith('/responses')
       ? sse(response, responsesStream('served-ok'))
@@ -435,6 +441,34 @@ export async function mockProvider() {
       response.end()
     },
     client: ok,
+    signin(request, response) {
+      if (request.path.includes('/messages'))
+        sse(response, anthropicStream('signin', false, 'signin-ok'))
+      else sse(response, responsesStream('signin-ok'))
+    },
+    platform(request, response) {
+      if (refusePlatform) {
+        json(response, 401, {
+          error: {
+            type: 'authentication_error',
+            message: 'platform key refused',
+          },
+        })
+        return
+      }
+      const id = String(++platformRequests)
+      const tool = platformRequests === 1
+      if (request.path.includes('/messages'))
+        sse(response, anthropicStream(id, tool, 'platform-ok'))
+      else if (tool)
+        sse(
+          response,
+          responsesToolEvents(id)
+            .map((value) => `event: ${value.type}\n${chunk(value)}`)
+            .join(''),
+        )
+      else sse(response, responsesStream('platform-ok'))
+    },
     // Google's Gemini API, `/v1beta/models/<id>:streamGenerateContent`: a
     // tool call carrying `geminiSignature` until the request holds a tool
     // result, then text.
@@ -469,7 +503,15 @@ export async function mockProvider() {
     sse(response, completionStream('second-origin'))
   })
   secondOrigin = await listen(secondServer)
-  return { origin, secondOrigin, seen, second }
+  return {
+    origin,
+    secondOrigin,
+    seen,
+    second,
+    refusePlatform: () => {
+      refusePlatform = true
+    },
+  }
 }
 
 export function row(

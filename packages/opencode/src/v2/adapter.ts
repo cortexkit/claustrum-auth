@@ -316,8 +316,8 @@ type Adapter = OpenCode2AuthAdapter<never, VaultAttempt, ChooseAccountResult>
 /**
  * The OpenCode 2 adapter for one served provider. The installer runs it only
  * for owned transports: requests carrying this provider's placeholder in
- * `Authorization` and nowhere else (`refuseMisplaced` refuses every other
- * carrier before an account is chosen).
+ * a driver-supported header and nowhere else. The installer and the shared
+ * placement check reject misplaced carriers before any vault read.
  */
 export function createVaultAdapter(
   options: VaultAdapterOptions,
@@ -687,7 +687,7 @@ export function createVaultAdapter(
         holder?.routed !== undefined,
       )
       // In order: placement and origin (no vault read), authorize, the
-      // class-B account rewrite from the served receipt, then Authorization.
+      // class-B account rewrite from the served receipt, then key placement.
       let served: Awaited<ReturnType<typeof callbacks.request>>
       try {
         served = await callbacks.request(

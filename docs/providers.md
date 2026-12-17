@@ -1,9 +1,9 @@
 # Providers the claustrum-auth plugin serves
 
-The plugin serves a provider only when its driver sends the key as
-`Authorization: Bearer` and only to the provider's own API origin. The one
-exception is `google-platform`, whose drivers send Google's API key in
-`x-goog-api-key` (see "Google: google-platform" below). The shipped
+The plugin serves a provider only through its supported driver credential
+header and only to the provider's own API origin. Most providers use
+`Authorization: Bearer`; Google Platform uses `x-goog-api-key` and Anthropic
+Platform uses `x-api-key`. The shipped
 table is `supportedProviders` in `packages/core/src/providers.ts`; this page
 records, per entry, where each id and origin comes from and what the operator's
 vault row must look like for the provider to be served.
@@ -28,10 +28,11 @@ vault row must look like for the provider to be served.
 | opencode-go | `opencode-go` | `opencode-go` | `opencode-go` | `opencode-go` | `https://opencode.ai` |
 | opencode-zen | `opencode` | `opencode` | — | `opencode` | `https://opencode.ai` |
 | google-platform | `google`, API-key rows only | `google-platform` | `google-platform` | `google-platform` | `https://generativelanguage.googleapis.com` (generateContent only) |
+| openai-platform | `openai-platform`, API-key rows only | — | `openai-platform` | `openai-platform` | `https://api.openai.com`; WebSocket handshake on OpenCode 2: `wss://api.openai.com` |
+| anthropic-platform | `anthropic-platform`, API-key rows only | — | `anthropic-platform` | `anthropic-platform` | `https://api.anthropic.com` |
 
 All entries are class A (design section 5.2): the key travels in one header
-only, `Authorization` as a bearer for every entry but google-platform, which
-uses `x-goog-api-key`. An origin is scheme, host and port; a path is
+only. An origin is scheme, host and port; a path is
 never part of it, so `https://api.deepseek.com` also admits
 `/v1/chat/completions`. `—` means the provider is not listed on that host, and
 a vault row for it there is refused as `not-on-this-host`.
@@ -54,6 +55,7 @@ the table maps each fleet id to the running host's own id:
 - `fireworks-ai` is `fireworks-ai` on OpenCode and `fireworks` on Pi;
 - `kimi-code-plan-global` is also `kimi-code-plan-global` on OpenCode and `kimi-coding`
   on Pi;
+- `google` is `google-platform` for the API-key rows this plugin serves;
 - every other entry's fleet id is the same as its host ids.
 
 A row is served only when every id it carries is a fleet id of one entry. A
@@ -474,6 +476,29 @@ The real-host tests for OpenCode 2 and Pi run a plain Gemini turn and a
 two-turn tool call against a stand-in Google origin: the vault key reaches it
 only in `x-goog-api-key`, and the second request carries the host's
 `thoughtSignature` back.
+
+## OpenAI and Anthropic: Platform API keys
+
+OpenCode 2 and Pi list `openai-platform/<model>` and `anthropic-platform/<model>`
+beside the separate sign-in providers. The models come from the host's built-in
+`openai` and `anthropic` catalogs; the plugin does not use another extension's
+model registration. A paid credential never falls back to a sign-in credential.
+Vault records must be in `llm-provider`, use `auth_method: apikey` with no
+refresh adapter, and name exactly one provider id: `openai-platform` or
+`anthropic-platform`. Routing and billing use those ids unchanged.
+
+- **OpenAI Platform:** the [OpenAI Responses API](https://platform.openai.com/docs/api-reference/responses)
+  uses Bearer authentication at `https://api.openai.com/v1`. OpenCode 2 uses
+  its [native OpenAI driver](https://github.com/anomalyco/opencode/blob/v2.6.1/packages/ai/src/providers/openai.ts)
+  and retains the catalog's [WebSocket transport](https://github.com/anomalyco/opencode/blob/v2.6.1/packages/core/src/plugin/provider/openai.ts)
+  with HTTP fallback. Neither transport belongs to ChatGPT or Codex. Pi uses
+  `openai-responses` over HTTP.
+- **Anthropic Platform:** the [Anthropic Messages API](https://platform.claude.com/docs/en/api/messages/create)
+  uses `x-api-key` at `https://api.anthropic.com/v1/messages`. OpenCode 2 uses
+  its [native Anthropic driver](https://github.com/anomalyco/opencode/blob/v2.6.1/packages/ai/src/providers/anthropic.ts);
+  Pi uses `anthropic-messages`. The plugin does not send an Authorization header
+  with the key, follow redirects, or add Claude Code identity, betas or request
+  shaping.
 
 ## Meta: the served token's expiry
 

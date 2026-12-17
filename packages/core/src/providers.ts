@@ -42,34 +42,36 @@ export interface ProviderEntry {
   // Exact vault credential ids served by this entry when the row carries no
   // provider id at all. Never a prefix or pattern; see the cline-pass entry.
   credentialIds?: readonly string[]
+  // Paid mirrors must not admit sign-in rows or ambiguous provider lists.
+  exactApiKeyRow?: true
   class: ProviderClass
   origins: readonly string[]
   // Origins a WebSocket handshake may carry the key to (`wss` only), on hosts
-  // whose driver opens a socket for this provider: today only OpenCode 2's
-  // xAI driver. Kept apart from `origins` so an HTTP request is never allowed
+  // whose driver opens a socket for this provider. Kept apart from `origins`
+  // so an HTTP request is never allowed
   // to a socket origin, nor a handshake to an HTTP one. Absent: every owned
   // handshake of the provider is refused before any vault read.
   handshakeOrigins?: readonly string[]
   accountPath?: readonly string[]
   chargeBasis?: 'subscription_included' | 'metered_api'
   billing?: BillingSemantics
-  // The one header the host's driver puts the key in. `bearer` (the default)
-  // is `Authorization: Bearer`; `x-goog-api-key` is Google's own key header,
-  // used only by the entry for Google's Gemini API.
+  // The outbound key header. `bearer` (the default) is `Authorization: Bearer`.
   placement?: Placement
   // Set for a provider no host catalog carries under this id: the plugin adds
   // it to each host itself, named `mirror.name`, with the models of the
   // host's own provider `mirror.provider` (minus ids starting with one of
-  // `mirror.skipPrefixes`) and the base URL `mirror.baseURL`, driven by that
-  // provider's native driver.
+  // `mirror.skipPrefixes`), driven by that provider's native driver. Pi can
+  // override the base URL when its driver supplies the version path itself.
   mirror?: {
-    provider: string
+    provider: 'google' | 'openai' | 'anthropic'
     name: string
     baseURL: string
     skipPrefixes?: readonly string[]
+    piApi: 'google-generative-ai' | 'openai-responses' | 'anthropic-messages'
+    piBaseURL?: string
   }
 }
-export type Placement = 'bearer' | 'x-goog-api-key'
+export type Placement = 'bearer' | 'x-goog-api-key' | 'x-api-key'
 export interface HostFacts {
   host: Host
   catalog: readonly string[]
@@ -87,11 +89,8 @@ export interface HostFacts {
 //
 // Origins are the API hosts the provider's own documentation names. A path is
 // never part of an origin, so `https://api.deepseek.com` also covers requests
-// to `/v1/chat/completions`. Every entry but one sends the credential as
-// `Authorization: Bearer`: Pi registers those only for providers whose models
-// use `openai-completions` or `openai-responses`, and OpenCode passes the key
-// to the provider's bearer driver. The exception is `google-platform`, whose
-// drivers send Google's API key in `x-goog-api-key` (`placement`).
+// to `/v1/chat/completions`. Most entries use `Authorization: Bearer`; the
+// Google and Anthropic API-key entries name their own headers in `placement`.
 //
 // Sources per entry are recorded in `docs/providers.md`, with the exact page
 // each one was taken from.
@@ -353,10 +352,60 @@ export const supportedProviders: readonly ProviderEntry[] = [
       provider: 'google',
       name: 'Google Platform',
       baseURL: 'https://generativelanguage.googleapis.com/v1beta',
+      piApi: 'google-generative-ai',
       // antigravity-auth's own models, and the Deep Research agents, which
       // models.dev (https://models.opencode.ai/experimental/v2.0/api.json,
       // `$.google.models`) offers only through the Interactions API.
       skipPrefixes: ['antigravity-', 'deep-research-'],
+    },
+  },
+  {
+    service: 'openai-platform',
+    ids: ['openai-platform'],
+    hosts: { opencode2: 'openai-platform', pi: 'openai-platform' },
+    exactApiKeyRow: true,
+    class: 'A',
+    origins: ['https://api.openai.com'],
+    handshakeOrigins: ['wss://api.openai.com'],
+    chargeBasis: 'metered_api',
+    billing: {
+      input: ['usage.input_tokens'],
+      output: ['usage.output_tokens'],
+      cacheRead: ['usage.input_tokens_details.cached_tokens'],
+      reasoning: ['usage.output_tokens_details.reasoning_tokens'],
+      promptIncludesCache: true,
+      reasoningIncludedInOutput: true,
+      implicitCache: true,
+    },
+    mirror: {
+      provider: 'openai',
+      name: 'OpenAI Platform',
+      baseURL: 'https://api.openai.com/v1',
+      piApi: 'openai-responses',
+    },
+  },
+  {
+    service: 'anthropic-platform',
+    ids: ['anthropic-platform'],
+    hosts: { opencode2: 'anthropic-platform', pi: 'anthropic-platform' },
+    exactApiKeyRow: true,
+    class: 'A',
+    origins: ['https://api.anthropic.com'],
+    placement: 'x-api-key',
+    chargeBasis: 'metered_api',
+    billing: {
+      input: ['usage.input_tokens'],
+      output: ['usage.output_tokens'],
+      cacheRead: ['usage.cache_read_input_tokens'],
+      cacheWrite: ['usage.cache_creation_input_tokens'],
+      promptIncludesCache: false,
+    },
+    mirror: {
+      provider: 'anthropic',
+      name: 'Anthropic Platform',
+      baseURL: 'https://api.anthropic.com/v1',
+      piApi: 'anthropic-messages',
+      piBaseURL: 'https://api.anthropic.com',
     },
   },
 ]
@@ -364,7 +413,6 @@ export const reservedProviders = [
   'openai',
   'openai-codex',
   'anthropic',
-  'anthropic-platform',
 ] as const
 // Fleet ids a dedicated plugin keeps unless the row is an API key:
 // antigravity-auth owns Google logins, and claustrum-auth serves Google's API
@@ -410,6 +458,15 @@ export function classifyRow(
       )
   if (!entry) return refused('unmapped')
   if (typeof entry === 'string') return refused(entry)
+  if (entry.exactApiKeyRow) {
+    if (row.providerIds.length !== 1) return refused('mixed-services')
+    if (
+      !row.categories?.includes('llm-provider') ||
+      row.authMethod !== 'apikey' ||
+      row.refreshAdapter !== undefined
+    )
+      return refused('unsupported-provider')
+  }
   // The row names the service by fleet id; the host serves it under its own.
   const provider = entry.hosts[facts.host]
   if (!provider) return refused('not-on-this-host')

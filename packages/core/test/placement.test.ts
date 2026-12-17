@@ -491,3 +491,92 @@ test('a bearer entry still owns only Authorization: Bearer', () => {
     ),
   ).toThrow('placement-refused')
 })
+
+const anthropic = supportedProviders.find(
+  (entry) => entry.service === 'anthropic-platform',
+) as ProviderEntry
+const messages = 'https://api.anthropic.com/v1/messages?beta=true'
+const anthropicKey = { 'x-api-key': placeholder }
+
+test('anthropic-platform accepts either single carrier and sends only x-api-key without following redirects', async () => {
+  const id = 'apikey:anthropic-platform'
+  await withProviderHarness(
+    [row(id, { providerIds: ['anthropic-platform'] })],
+    'pi',
+    anthropic,
+    async (h) => {
+      const sent: Request[] = []
+      const options = { entry: anthropic, placeholder, consumer: h.consumer }
+      const fetch = createFetch({
+        ...options,
+        host: 'pi',
+        fetch: async (request) => {
+          sent.push(request as Request)
+          return new Response(null, {
+            status: 307,
+            headers: { location: '/v1/redirected-messages' },
+          })
+        },
+      })
+      const secret = h.secretOf(id)
+      for (const inbound of [
+        bearer,
+        { ...anthropicKey, authorization: 'Bearer not-for-anthropic' },
+      ]) {
+        const placed = await servingCallbacks(options).request(
+          new URL(messages),
+          new Headers(inbound),
+        )
+        expect([...(placed?.headers ?? [])]).toEqual([['x-api-key', secret]])
+        expect((await fetch(messages, { headers: inbound })).status).toBe(307)
+      }
+      expect(
+        sent.map((request) => ({
+          url: request.url,
+          redirect: request.redirect,
+          headers: [...request.headers],
+        })),
+      ).toEqual(
+        Array.from({ length: 2 }, () => ({
+          url: messages,
+          redirect: 'manual',
+          headers: [['x-api-key', secret]],
+        })),
+      )
+    },
+  )
+})
+
+test('anthropic-platform rejects duplicate, misplaced, and query keys and checks its exact origin', () => {
+  const place = (url: string, headers: HeadersInit) =>
+    checkPlacement(new URL(url), new Headers(headers), placeholder, anthropic)
+  for (const headers of [
+    { ...bearer, ...anthropicKey },
+    { ...anthropicKey, 'x-second': placeholder },
+    { 'x-api-key': `${placeholder}, ${placeholder}` },
+    { 'x-goog-api-key': placeholder },
+  ] as HeadersInit[])
+    expect(() => place(messages, headers)).toThrow('placement-refused')
+  for (const query of [
+    'key=other',
+    'api_key=other',
+    'access_token=other',
+    `other=${placeholder}`,
+  ]) {
+    expect(() => place(`${messages}&${query}`, bearer)).toThrow(
+      'placement-refused',
+    )
+    expect(() => place(`${messages}&${query}`, anthropicKey)).toThrow(
+      'placement-refused',
+    )
+  }
+  expect(() => place(`${messages}&key=${placeholder}`, {})).toThrow(
+    'placement-refused',
+  )
+  for (const url of [
+    'http://api.anthropic.com/v1/messages',
+    'https://api.anthropic.com:8443/v1/messages',
+    'https://api.anthropic.com.example/v1/messages',
+  ])
+    expect(() => place(url, anthropicKey)).toThrow('origin-refused')
+})

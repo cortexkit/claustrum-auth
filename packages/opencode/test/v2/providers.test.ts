@@ -148,6 +148,8 @@ test.each(
       const credential = vaultRow.id
       const table = [entry]
       const google = entry.placement === 'x-goog-api-key'
+      const keyHeader =
+        entry.placement === 'bearer' ? undefined : entry.placement
       const seen: {
         request: Request
         headers: Headers
@@ -174,11 +176,15 @@ test.each(
       })
       clock.mark('login')
       expect(lastCore()?.consumers.size).toBe(1)
-      // google-platform's driver sends Google's key header to Gemini's
-      // generateContent path; every other entry, a bearer to chat completions.
+      // The OAuth slot reaches Google as x-goog-api-key and Anthropic as a
+      // bearer. Anthropic must still receive only its dedicated key header.
       const path = google
         ? '/v1beta/models/m:streamGenerateContent'
-        : '/v1/chat/completions'
+        : keyHeader === 'x-api-key'
+          ? '/v1/messages'
+          : entry.service === 'openai-platform'
+            ? '/v1/responses'
+            : '/v1/chat/completions'
       const owned: Record<string, string> = google
         ? { 'x-goog-api-key': placeholderSecret(provider) }
         : bearer(provider)
@@ -191,19 +197,19 @@ test.each(
       clock.mark('served request')
       expect([
         provider,
-        google
-          ? seen[0]?.headers.get('x-goog-api-key')
+        keyHeader
+          ? seen[0]?.headers.get(keyHeader)
           : sent.request.headers.get('authorization'),
       ]).toEqual([
         provider,
-        google ? `secret-${credential}-1` : `Bearer secret-${credential}-1`,
+        keyHeader ? `secret-${credential}-1` : `Bearer secret-${credential}-1`,
       ])
-      if (google) {
+      if (keyHeader) {
         expect(seen).toHaveLength(1)
         expect(seen[0]?.request).toBe(sent.request)
         expect(seen[0]?.redirect).toBe('manual')
         expect(seen[0]?.headers.has('authorization')).toBe(false)
-        expect(sent.request.headers.has('x-goog-api-key')).toBe(false)
+        expect(sent.request.headers.has(keyHeader)).toBe(false)
         expect(await sent.response?.text()).toBe('mock')
       } else {
         expect(seen).toEqual([])

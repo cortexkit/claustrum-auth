@@ -28,18 +28,23 @@ Google are reserved for their dedicated plugins.
 
 ## One key header per provider
 
-Keys are placed only in `Authorization: Bearer` after the destination and key
-placement checks pass. The plugin refuses drivers that put credentials in
-`x-api-key`, `x-goog-api-key`, a query string or another unsupported location. This
-restriction is about the actual driver, not the model name or whether a
-service could accept a bearer instead.
+Keys are placed only in the provider's allowed header after the destination
+and placement checks pass. The default is `Authorization: Bearer`. The
+restriction is about the actual driver, not the model name or whether a service
+could accept a different header.
 
-The one exception is `google-platform`, Google's Gemini API key: its drivers
+For `google-platform`, Google's Gemini API key, its drivers
 send the key in `x-goog-api-key`, so that header, and only that header, is
 where it goes. Any `Authorization` header is removed, a key-like query
 parameter (`?key=` and the like) refuses the request, and only Gemini's
 generateContent paths on `https://generativelanguage.googleapis.com` are
 served. See [provider details](providers.md#google-google-platform).
+
+For `anthropic-platform`, OpenCode 2 may present the placeholder as a Bearer
+value and Pi may present it in `x-api-key`. The plugin accepts exactly one of
+those carriers, rejects key-like query parameters, and sends the vault key in
+`x-api-key` only, with `Authorization` removed. The only allowed origin is
+`https://api.anthropic.com`. The plugin adds no Claude Code headers or betas.
 
 OpenCode Go and Zen contain both bearer and non-bearer models. Only the bearer
 routes are served. Pi registers one eligible OpenAI-completions or
@@ -51,8 +56,9 @@ provider is vault-owned. See [provider details](providers.md).
 - **OpenCode 1 and Pi HTTP:** the plugin sends with manual redirect handling.
   It follows only same-origin redirects, rechecking the destination before
   each send, and limits the redirect chain. It does not follow a cross-origin
-  redirect or a redirect URL containing the served key.
-- **OpenCode 2 HTTP with a dedicated key header (`x-goog-api-key`):** the
+  redirect or a redirect URL containing the served key. Pi does not follow any
+  redirect on a vault-served `anthropic-platform` request.
+- **OpenCode 2 HTTP with a dedicated key header (`x-goog-api-key` or `x-api-key`):** the
   plugin checks placement, origin and API path before reading the vault, then
   sends the request once using `globalThis.fetch` with manual redirects. The
   host receives the response, including a 3xx, without following a redirect.
@@ -65,8 +71,8 @@ provider is vault-owned. See [provider details](providers.md).
   it. If the provider puts the served key in the redirect address itself, that
   address carries the key to the other origin. Only an allowlisted provider
   can send such a redirect, and it already holds the key.
-- **OpenCode 2 xAI WebSocket:** the plugin checks the handshake against the
-  separate `wss://api.x.ai` allowlist before reading the vault, and checks that
+- **OpenCode 2 WebSocket (xAI and OpenAI Platform):** the plugin checks the handshake against the
+  provider's separate allowlist (`wss://api.x.ai` or `wss://api.openai.com`) before reading the vault, and checks that
   the URL has not changed before writing the key. The pinned host follows no
   handshake redirects, including same-origin ones. A failed handshake can
   move the session to HTTP, where the HTTP origin checks apply; a plugin

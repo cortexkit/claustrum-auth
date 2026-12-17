@@ -13,6 +13,7 @@ import {
   withProviderHarness,
 } from './fakes.ts'
 import { testTiming, withTestTiming } from './phase-timing.ts'
+import { platformModels } from './platform-wire.ts'
 import { installRoutingAccessor } from './routing-accessor-fixture.ts'
 import { routing } from './routing-fixtures.ts'
 
@@ -136,6 +137,45 @@ test('routing asks name google-platform as the fleet provider google with the pl
     },
   )
 })
+
+test.each(platformModels)(
+  'routing asks name $provider without mapping it to sign-in',
+  async ({ provider, source, model }) => {
+    const entry = supportedProviders.find(
+      (item) => item.service === provider,
+    ) as ProviderEntry
+    const credentialId = `any-id:${provider}`
+    await withProviderHarness(
+      [row(credentialId, { providerIds: [provider] })],
+      'pi',
+      entry,
+      async (h) => {
+        const { calls } = routing(async () => ({
+          account_id: `account-${credentialId}`,
+        }))
+        const serve = createFetch({
+          entry,
+          placeholder,
+          consumer: h.consumer,
+          host: 'pi',
+          routing: { sessionId: 'session', provider, modelId: model },
+          fetch: async () => new Response('ok'),
+        })
+        await serve(
+          `${entry.origins[0]}/v1/${source === 'openai' ? 'responses' : 'messages'}`,
+          {
+            headers:
+              source === 'openai' ? bearer : { 'x-api-key': placeholder },
+          },
+        )
+        expect(calls).toHaveLength(1)
+        expect(calls[0]?.request).toMatchObject({ provider })
+        expect(Object.values(calls[0]?.request ?? {})).toContain(model)
+        expect(h.reads).toEqual([credentialId])
+      },
+    )
+  },
+)
 
 test('routing no-answer stop never sends the plugin first key', async () => {
   const h = await harness()

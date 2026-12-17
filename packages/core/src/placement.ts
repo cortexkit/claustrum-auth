@@ -28,15 +28,14 @@ export class ClaustrumAuthError extends Error {
   }
 }
 
-// Query parameters through which Google's APIs, among others, accept a key or
-// token. An owned `x-goog-api-key` request may carry none of them, whatever
-// their value: the key travels in its header only, never in a URL.
+// An owned header-key request carries no key or token query parameter,
+// whatever its value: the key travels in its header only, never in a URL.
 const keyQueryNames = /^(?:key|api[-_]?key|access[-_]?token)$/iu
 
 // Counts every header and query value that carries the placeholder. Zero is
 // a request the plugin does not own. An owned request must carry it exactly
-// once, in the one header the entry's driver uses: `Authorization: Bearer`
-// for a bearer entry, `x-goog-api-key` (the value alone) for Google's.
+// once, in a driver-supported header. OpenCode 2 presents its Anthropic
+// placeholder as Bearer, while Pi presents it as x-api-key.
 export function placement(
   url: URL,
   headers: Headers,
@@ -51,11 +50,13 @@ export function placement(
     if (name.includes(placeholder) || value.includes(placeholder)) carriers++
   }
   if (carriers === 0) return 'foreign'
+  const bearer = headers.get('authorization') === `Bearer ${placeholder}`
   const placed =
-    kind === 'x-goog-api-key'
-      ? headers.get('x-goog-api-key') === placeholder &&
+    kind === 'bearer'
+      ? bearer
+      : (headers.get(kind) === placeholder ||
+          (kind === 'x-api-key' && bearer)) &&
         ![...url.searchParams.keys()].some((name) => keyQueryNames.test(name))
-      : headers.get('authorization') === `Bearer ${placeholder}`
   if (carriers !== 1 || !placed)
     throw new ClaustrumAuthError('placement-refused')
   return kind

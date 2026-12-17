@@ -78,7 +78,18 @@ const shippedEntries: readonly ProviderEntry[] = supportedProviders.map(
     ...shipped,
     origins: [...shipped.origins, config.origin],
     ...(shipped.mirror
-      ? { mirror: { ...shipped.mirror, baseURL: `${config.origin}/v1beta` } }
+      ? {
+          mirror: {
+            ...shipped.mirror,
+            piBaseURL: `${config.origin}${
+              shipped.mirror.piApi === 'google-generative-ai'
+                ? '/v1beta'
+                : shipped.mirror.piApi === 'openai-responses'
+                  ? '/platform/v1'
+                  : '/platform'
+            }`,
+          },
+        }
       : {}),
   }),
 )

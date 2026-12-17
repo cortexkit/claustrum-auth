@@ -136,7 +136,8 @@ class ResponseCompletion {
       this.failed = true
     if (
       value.type === 'response.completed' ||
-      value.type === 'response.incomplete'
+      value.type === 'response.incomplete' ||
+      value.type === 'message_stop'
     )
       this.completed = true
     if (Array.isArray(value.choices)) {
@@ -206,6 +207,11 @@ export class BillingAttempt extends ResponseCompletion {
     if (!object(value)) return
     if (typeof value.type === 'string' && value.type.endsWith('.delta'))
       this.outputStarted = true
+    if (
+      value.type === 'content_block_start' ||
+      value.type === 'content_block_delta'
+    )
+      this.outputStarted = true
     if (Array.isArray(value.choices)) {
       for (const choice of value.choices) {
         if (!object(choice)) continue
@@ -227,7 +233,13 @@ export class BillingAttempt extends ResponseCompletion {
           this.outputStarted = true
       }
     }
-    const response = object(value.response) ? value.response : value
+    // Messages reports initial usage and the response ID on message_start's
+    // nested message, and updates usage on the top-level message_delta.
+    const response = object(value.response)
+      ? value.response
+      : value.type === 'message_start' && object(value.message)
+        ? value.message
+        : value
     if (!this.pi && typeof response.id === 'string')
       this.responseId = response.id
     else if (!this.pi && typeof response.responseId === 'string')

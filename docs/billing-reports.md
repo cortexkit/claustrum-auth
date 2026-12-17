@@ -1,6 +1,6 @@
 # Vault-served request billing
 
-OpenCode 2 HTTP, its xAI Responses WebSocket frames, and Pi send optional
+OpenCode 2 HTTP, its xAI and OpenAI Platform Responses WebSocket frames, and Pi send optional
 `kind: billing` reports through `@cortexkit/common-auth/routing-accessor`.
 OpenCode 1 does not report. The plugin creates an accounting record only after
 a request carrying the plugin's placeholder key (not the user's own key)
@@ -18,7 +18,7 @@ errors or is cancelled, not when headers arrive. Successful Pi sends wait for
 pi-ai's final assistant message to supply the stored `responseId` and outcome;
 their usage comes from the provider reply through the same table as OpenCode 2,
 not pi-ai's normalized counters (which supply zeroes for missing fields).
-Unsuccessful sends settle before replacement sends. xAI WebSocket reports settle
+Unsuccessful sends settle before replacement sends. Responses WebSocket reports settle
 at the terminal Responses frame, or on the host's attempt-end callback for an
 abandoned/failed attempt. The socket can remain open between sends.
 
@@ -40,7 +40,7 @@ Outcomes follow the openai-auth convention: a provider error or non-2xx status
 is `failed`; a completed reply whose body ended is `completed`; otherwise a
 response with output is `cut` and one without output is `failed`.
 When a host cancels after a provider terminal signal (Chat `finish_reason` or
-`[DONE]`, Responses completed/incomplete, or parsed JSON), the answer is already
+`[DONE]`, Responses completed/incomplete, Anthropic `message_stop`, or parsed JSON), the answer is already
 complete, so it reports `completed` even without byte EOF. Cancellation before
 terminal and transport read errors remain cut/failed. If usage would have
 arrived in a later chunk, it stays absent rather than being invented. Optional
@@ -91,6 +91,8 @@ field unless explicitly listed.
 | MiniMax Coding Plan | Generic OpenAI fields; standard cached detail documented. Reasoning detail and inclusion are **assumed (OpenAI field semantics)** if present; no guessed nonstandard write count. | **Implicit repeated-context cache**. | `subscription_included` for M Plan key, distinct from regular pay-as-you-go key. [Chat](https://platform.minimax.io/docs/api-reference/text-chat-openai.md), [cache](https://platform.minimax.io/docs/api-reference/text-prompt-caching.md), [plan key](https://platform.minimax.io/docs/m-plan/quickstart.md). |
 | Synthetic | Documented `prompt_tokens`, `completion_tokens`; generic standard cache/reasoning fields, if present, are **assumed (OpenAI field semantics)**. | Opt-in requirement and automatic cache **UNSTATED**. | Omitted: subscription credits and usage-based requests/top-ups can share a key. [Chat](https://dev.synthetic.new/docs/openai/chat-completions), [pricing](https://synthetic.new/pricing), [model pricing](https://synthetic.new/pricing/models). |
 | Google (`google-platform`) | Gemini `usageMetadata`: input `promptTokenCount`, which "includes the number of tokens in the cached content", so `cachedContentTokenCount` is subtracted from it as the cache read; output `candidatesTokenCount`; reasoning `thoughtsTokenCount`, reported apart from output (`reasoning_included_in_output: false`): the documented total is prompt + tool-use prompt + thoughts + candidates. `toolUsePromptTokenCount` is not read. Only the generateContent API is served; every other API of the origin (Interactions included) is refused before the vault is read. | Each streamed `streamGenerateContent` chunk carries the running `usageMetadata`; the last one wins. A candidate's `finishReason` ends the response. No implicit-cache claim. | `metered_api`: pay-as-you-go AI Studio key. [`UsageMetadata`](https://ai.google.dev/api/generate-content#UsageMetadata), [billing and stopped streams](https://ai.google.dev/gemini-api/docs/billing). |
+| OpenAI Platform (`openai-platform`) | Responses `input_tokens` includes `input_tokens_details.cached_tokens`; `output_tokens` includes `output_tokens_details.reasoning_tokens`. | Terminal Responses object over HTTP or WebSocket. **Implicit prompt cache**. | `metered_api`. [Responses usage](https://platform.openai.com/docs/api-reference/responses/object#responses/object-usage), [prompt caching](https://platform.openai.com/docs/guides/prompt-caching), [pricing](https://openai.com/api/pricing/). |
+| Anthropic Platform (`anthropic-platform`) | Messages `input_tokens` excludes `cache_read_input_tokens` and `cache_creation_input_tokens`; `output_tokens` is the output total. No separate reasoning counter. | `message_start.message.usage` and cumulative `message_delta.usage`; `message_stop` ends the response. No implicit-cache claim. | `metered_api`. [Messages usage](https://platform.claude.com/docs/en/api/messages/create), [streaming](https://platform.claude.com/docs/en/build-with-claude/streaming), [prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [pricing](https://platform.claude.com/docs/en/about-claude/pricing). |
 
 ## Live evidence: 2026-11-11, OpenCode 2.2.3
 

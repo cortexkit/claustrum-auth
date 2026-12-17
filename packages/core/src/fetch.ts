@@ -342,6 +342,8 @@ export function createFetch(options: FetchOptions): CoreFetch {
             signal,
           })
           signal.throwIfAborted()
+          // Anthropic's dedicated key header must not travel on a redirect.
+          if (options.entry.placement === 'x-api-key') break
           const location = response.headers.get('location')
           if (![301, 302, 303, 307, 308].includes(response.status) || !location)
             break

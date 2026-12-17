@@ -51,11 +51,11 @@ export function placeReceipt(
 ) {
   const target = rewriteAccount(url, entry, receipt.assertedAccountIdentity)
   const edited = new Headers(headers)
-  if (entry.placement === 'x-goog-api-key') {
-    // Google reads the key from its own header. Whatever else sits in
-    // Authorization is not this plugin's to send there, so it is dropped.
+  if (entry.placement && entry.placement !== 'bearer') {
+    // The provider reads its own key header, not Authorization. Drop any
+    // Bearer placeholder or unrelated authorization instead of forwarding it.
     edited.delete('authorization')
-    edited.set('x-goog-api-key', receipt.accessToken)
+    edited.set(entry.placement, receipt.accessToken)
   } else edited.set('authorization', `Bearer ${receipt.accessToken}`)
   return { url: target, headers: edited }
 }

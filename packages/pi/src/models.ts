@@ -7,11 +7,14 @@ import type { ProviderModelConfig } from '@earendil-works/pi-coding-agent'
 // their key elsewhere and are never served, except below.
 export const bearerApis = ['openai-completions', 'openai-responses'] as const
 export type BearerApi = (typeof bearerApis)[number]
-// pi-ai's Gemini api hands the key to @google/genai, which sends it in
-// `x-goog-api-key` through the caller's fetch. Only an entry whose placement
-// is that header (google-platform) is served with it.
-export const googleApi = 'google-generative-ai'
-export type ServedApi = BearerApi | typeof googleApi
+type MirrorApi = NonNullable<ProviderEntry['mirror']>['piApi']
+export type ServedApi = BearerApi | MirrorApi
+
+const mirrorPlacement = {
+  'google-generative-ai': 'x-goog-api-key',
+  'openai-responses': 'bearer',
+  'anthropic-messages': 'x-api-key',
+} as const
 
 // A Pi registration serves one api. Pick the one most of the provider's models
 // use, preferring chat completions on a tie, so the registration is stable.
@@ -30,26 +33,33 @@ export function bearerApi(
   return best
 }
 
-// The models of a provider Pi has no catalog entry for (google-platform):
-// the models of Pi's own provider it mirrors on Google's api, minus the
-// skipped ids, under the entry's host id and base URL. Limits, costs and
-// modalities stay as Pi's catalog has them.
+// Copy the built-in models whose API uses the entry's key placement. Limits,
+// costs and modalities stay as Pi's catalog has them.
 export function mirroredModels(
   entry: ProviderEntry,
   models: readonly Model<Api>[],
 ): Model<Api>[] {
   const provider = entry.hosts.pi
   const mirror = entry.mirror
-  if (!provider || !mirror || entry.placement !== 'x-goog-api-key') return []
+  if (
+    !provider ||
+    !mirror ||
+    (entry.placement ?? 'bearer') !== mirrorPlacement[mirror.piApi]
+  )
+    return []
   const skip = mirror.skipPrefixes ?? []
   return models
     .filter(
       (model) =>
         model.provider === mirror.provider &&
-        model.api === googleApi &&
+        model.api === mirror.piApi &&
         !skip.some((prefix) => model.id.startsWith(prefix)),
     )
-    .map((model) => ({ ...model, provider, baseUrl: mirror.baseURL }))
+    .map((model) => ({
+      ...model,
+      provider,
+      baseUrl: mirror.piBaseURL ?? mirror.baseURL,
+    }))
 }
 
 // The owned registration replaces the provider's model list. It keeps every

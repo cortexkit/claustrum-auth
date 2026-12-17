@@ -43,9 +43,10 @@ export function createCoreWithTable(
     classifierInput: {
       // The classification rules, not the data: version 2 reads provider ids
       // as fleet ids and admits the exact-credential-id entries; version 3
-      // also lets an API-key row of a `reservedUnlessApiKey` id through. A
-      // new version keeps rosters projected under the old rules apart.
-      version: 3,
+      // also lets an API-key row of a `reservedUnlessApiKey` id through.
+      // Version 4 admits the exact API-key shapes of the paid mirrors. A new
+      // version keeps rosters projected under the old rules apart.
+      version: 4,
       facts,
       table,
       reservedProviders,

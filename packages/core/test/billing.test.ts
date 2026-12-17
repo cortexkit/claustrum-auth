@@ -8,6 +8,7 @@ import { supportedProviders } from '../src/providers.ts'
 import { createFetch, fixtureEntries } from '../test-entry.ts'
 import { captureBilling } from './billing-fixtures.ts'
 import { bearer, harness, placeholder } from './fakes.ts'
+import { anthropicStream, platformModels } from './platform-wire.ts'
 
 test('disabled billing observer preserves response identity without taking a reader or parsing JSON', () => {
   const response = new Response('not JSON')
@@ -35,6 +36,9 @@ test.each(supportedProviders)(
         input_tokens_details: { cached_tokens: 20 },
         completion_tokens_details: { reasoning_tokens: 5 },
         reasoning_tokens: 7,
+        output_tokens_details: { reasoning_tokens: 4 },
+        cache_read_input_tokens: 12,
+        cache_creation_input_tokens: 11,
       },
       perf_metrics: { 'cached-prompt-tokens': 35 },
       // Gemini's own counters; every other entry ignores them.
@@ -46,7 +50,7 @@ test.each(supportedProviders)(
         totalTokenCount: 70,
       },
     })
-    const expected: Record<string, unknown> =
+    let expected: Record<string, unknown> =
       entry.service === 'typesafe'
         ? { input: 90, output: 15 }
         : entry.service === 'google-platform'
@@ -67,6 +71,16 @@ test.each(supportedProviders)(
               reasoningIncludedInOutput: true,
             }
     // These values are deliberately independent of the table's extraction code.
+    if (entry.service === 'openai-platform')
+      expected = {
+        input: 70,
+        output: 15,
+        cacheRead: 20,
+        reasoning: 4,
+        reasoningIncludedInOutput: true,
+      }
+    if (entry.service === 'anthropic-platform')
+      expected = { input: 90, output: 15, cacheRead: 12, cacheWrite: 11 }
     if (entry.service === 'deepseek')
       Object.assign(expected, { input: 60, cacheRead: 40 })
     if (entry.service === 'fireworks')
@@ -191,6 +205,59 @@ test('a Gemini stream reports completed usage under the fleet provider google', 
     },
   })
 })
+
+test.each(platformModels)(
+  '$provider reports completed metered API usage under its own name and exact credential id',
+  async ({ provider, source, model }) => {
+    const { reports } = captureBilling()
+    const entry = supportedProviders.find((row) => row.service === provider)
+    if (!entry) throw new Error(`missing ${provider}`)
+    const credentialId = `any-id:${provider}`
+    const record = new BillingAttempt(
+      entry,
+      provider,
+      'session',
+      'primary',
+      model,
+      {
+        credentialId,
+        credentialType: 'api_key',
+        accountIdentitySource: 'none',
+        accessToken: 'secret',
+        recordVersion: 1,
+        expiresAtMs: null,
+      },
+    )
+    const anthropic = source === 'anthropic'
+    const events = anthropic
+      ? anthropicStream('billing', false, 'hello')
+      : 'data: {"type":"response.completed","response":{"id":"resp_billing","usage":{"input_tokens":5,"output_tokens":2,"input_tokens_details":{"cached_tokens":1},"output_tokens_details":{"reasoning_tokens":1}}}}\n\n'
+    await observeBillingResponse(
+      record,
+      new Response(events, {
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+    ).text()
+    expect(reports).toHaveLength(1)
+    expect(reports[0]).toMatchObject({
+      provider,
+      model,
+      outcome: 'completed',
+      credential_id: credentialId,
+      charge_basis: 'metered_api',
+      provider_response_id: anthropic ? 'msg_billing' : 'resp_billing',
+      usage: anthropic
+        ? { input: 5, output: 2, cache_read: 1, cache_write: 3 }
+        : {
+            input: 4,
+            output: 2,
+            cache_read: 1,
+            reasoning: 1,
+            reasoning_included_in_output: true,
+          },
+    })
+  },
+)
 
 test('TypeSafe non-streaming JSON reports at body end and ignores undocumented counters', async () => {
   const { reports } = captureBilling(true)

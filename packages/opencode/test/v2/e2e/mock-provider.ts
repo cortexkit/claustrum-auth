@@ -5,6 +5,10 @@
 // exactly what reached the wire. Values recorded here are loopback test
 // credentials served by the fake vault, never production secrets.
 import { createServer, type Socket } from 'node:net'
+import {
+  anthropicStream,
+  responsesToolEvents,
+} from '../../../../core/test/platform-wire.ts'
 
 export interface WireRecord {
   readonly server: 'mock' | 'other'
@@ -24,13 +28,14 @@ export interface WireRecord {
   readonly socket?: number
   /** The URL's query string, `?` included; empty when it has none. */
   readonly query?: string
-  /** A Gemini request's body, kept to check what the host sent back. */
+  /** Body of a mirrored provider request, kept to check replay. */
   readonly body?: string
 }
 
 /** What the mock does with the next agent-loop request. */
 export type Behavior =
   | { type: 'ok' }
+  | { type: 'read-tool' }
   | {
       type: 'status'
       status: number
@@ -55,6 +60,7 @@ export type HandshakeBehavior =
 /** What the mock sends back for the next agent-loop `response.create`. */
 export type FrameBehavior =
   | { type: 'ok' }
+  | { type: 'read-tool' }
   /** An error frame carrying this provider status. */
   | { type: 'status'; status: number }
   /** An error frame whose message repeats the bearer of its handshake. */
@@ -272,6 +278,7 @@ export async function startMockProvider(): Promise<MockProvider> {
       ? 'handshake'
       : !path.endsWith('chat/completions') &&
           !isResponses(path) &&
+          !path.endsWith('/messages') &&
           !isGemini(path)
         ? 'other'
         : /"tools"\s*:/.test(body)
@@ -285,7 +292,11 @@ export async function startMockProvider(): Promise<MockProvider> {
       kind,
       authorization: request.headers.get('authorization'),
       headers: [...request.headers],
-      ...(isGemini(path) ? { body } : {}),
+      ...(isGemini(path) ||
+      path.endsWith('/messages') ||
+      path.startsWith('/platform/')
+        ? { body }
+        : {}),
     }
   }
   // Both origins speak the Responses socket: the second one too, so a test
@@ -313,6 +324,7 @@ export async function startMockProvider(): Promise<MockProvider> {
         behavior: behavior.type,
         transport: 'ws',
         socket: ws.data.socket,
+        ...(ws.data.path.startsWith('/platform/') ? { body: text } : {}),
       })
       const bearer =
         /^Bearer (.+)$/i.exec(ws.data.authorization ?? '')?.[1] ?? ''
@@ -321,10 +333,14 @@ export async function startMockProvider(): Promise<MockProvider> {
           ? [errorFrame(behavior.status, 'mock refusal')]
           : behavior.type === 'echo-error'
             ? [errorFrame(400, `invalid key ${bearer}`)]
-            : responsesFrames(
-                `${ws.data.server === 'mock' ? 'MOCK' : 'OTHER-ORIGIN'}-WS-REPLY-${++replies}`,
-                String(replies),
-              )
+            : behavior.type === 'read-tool'
+              ? responsesToolEvents(String(++replies)).map((event) =>
+                  JSON.stringify(event),
+                )
+              : responsesFrames(
+                  `${ws.data.server === 'mock' ? 'MOCK' : 'OTHER-ORIGIN'}-WS-REPLY-${++replies}`,
+                  String(replies),
+                )
       for (const frame of out) ws.send(frame)
     },
   }
@@ -421,6 +437,10 @@ export async function startMockProvider(): Promise<MockProvider> {
             status: behavior.status,
             headers: { location: behavior.location(bearer) },
           })
+        case 'read-tool':
+          return new Response(anthropicStream(String(++replies), true, ''), {
+            headers: { 'content-type': 'text/event-stream' },
+          })
         default:
           if (isGeminiRedirectLanding(entry.path))
             return gemini('', 'title', 'same redirect landing')
@@ -433,6 +453,11 @@ export async function startMockProvider(): Promise<MockProvider> {
           if (isResponses(entry.path))
             return sse(
               responsesFrames(`MOCK-HTTP-REPLY-${++replies}`, `h${replies}`),
+            )
+          if (entry.path.endsWith('/messages'))
+            return new Response(
+              anthropicStream(String(++replies), false, 'anthropic reply'),
+              { headers: { 'content-type': 'text/event-stream' } },
             )
           return completion(`MOCK-REPLY-${++replies}`)
       }

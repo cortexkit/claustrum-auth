@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { platformModels } from '../../core/test/platform-wire.ts'
 import {
   type ProviderEntry,
   supportedProviders,
@@ -35,3 +36,36 @@ test('Pi mirrors its own Google models on google-generative-ai under google-plat
   const bearer = { ...google, placement: undefined }
   expect(mirroredModels(bearer, [model('gemini-a')])).toEqual([])
 })
+
+test.each(platformModels)(
+  'Pi mirrors $provider only on its native key API',
+  ({ provider, source, model, api }) => {
+    const entry = supportedProviders.find(
+      (item) => item.service === provider,
+    ) as ProviderEntry
+    const builtin = {
+      id: model,
+      provider: source,
+      api,
+      baseUrl: 'https://proxy.invalid',
+      input: ['text', 'image'],
+      contextWindow: 12345,
+    }
+    expect(
+      mirroredModels(entry, [
+        builtin,
+        { ...builtin, id: 'alternate-driver', api: 'openai-completions' },
+        { ...builtin, id: 'other-provider', provider: 'unrelated' },
+      ] as never),
+    ).toEqual([
+      {
+        ...builtin,
+        provider,
+        baseUrl:
+          source === 'openai'
+            ? 'https://api.openai.com/v1'
+            : 'https://api.anthropic.com',
+      },
+    ] as never)
+  },
+)

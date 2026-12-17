@@ -287,9 +287,16 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
       const scoped = { providerID: provider }
       const keyHeader =
         entry.placement === 'bearer' ? undefined : entry.placement
+      const placeholder = placeholderSecret(provider)
       const manual = new WeakSet<object>()
       const credential = (headers: Headers) => {
-        if (keyHeader) return headers.get(keyHeader) ?? undefined
+        if (keyHeader) {
+          const value = headers.get(keyHeader)
+          // Anthropic's stored OAuth placeholder arrives as Bearer, while a
+          // native key credential arrives in x-api-key. Core counts both.
+          if (keyHeader !== 'x-api-key' || value === placeholder)
+            return value ?? undefined
+        }
         const value = headers.get('authorization')
         return value?.startsWith('Bearer ')
           ? value.slice('Bearer '.length)
@@ -324,10 +331,7 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
         'http.request',
         (draft) => {
           handshakes.pending.delete(socketKey(draft.sessionID, draft.kind))
-          if (
-            keyHeader &&
-            credential(draft.request.headers) === placeholderSecret(provider)
-          ) {
+          if (keyHeader && credential(draft.request.headers) === placeholder) {
             // Older hosts cannot accept a response in this hook. Refuse
             // before the installer reads a key the host might redirect.
             if (!Object.hasOwn(draft, 'response')) throw refusePlacement()
@@ -358,8 +362,7 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
             if (!manual.delete(draft)) return
             const request = draft.request
             const secret = request.headers.get(keyHeader)
-            if (!secret || secret === placeholderSecret(provider))
-              throw refusePlacement()
+            if (!secret || secret === placeholder) throw refusePlacement()
             try {
               // The native host transport discards Request.redirect. A
               // supplied response skips that transport and still runs its

@@ -70,10 +70,18 @@ const classA = (id: string): ProviderEntry => ({
  */
 export const table: readonly ProviderEntry[] = [
   ...(env('CLAUSTRUM_AUTH_E2E_REAL_ROWS') === '1' ? supportedProviders : [])
-    .filter(
-      (entry) => entry.service !== 'xai' && entry.service !== 'google-platform',
-    )
+    .filter((entry) => entry.service !== 'xai' && !entry.mirror)
     .map((entry) => ({ ...entry, origins: [ORIGIN] })),
+  ...(env('CLAUSTRUM_AUTH_E2E_OPENAI') === '1' ? supportedProviders : [])
+    .filter((entry) => entry.service === 'openai-platform')
+    .map((entry) => ({
+      ...entry,
+      origins: [ORIGIN],
+      handshakeOrigins: [ORIGIN.replace(/^http/u, 'ws')],
+      ...(entry.mirror
+        ? { mirror: { ...entry.mirror, baseURL: `${ORIGIN}/platform/v1` } }
+        : {}),
+    })),
   // The shipped google-platform entry, which the plugin adds to the host
   // itself, with the mock standing in for Google's origin and base URL. Only
   // its own scenario serves it, so every other scenario's catalog is as before.
@@ -84,6 +92,15 @@ export const table: readonly ProviderEntry[] = [
       origins: [ORIGIN],
       ...(entry.mirror
         ? { mirror: { ...entry.mirror, baseURL: `${ORIGIN}/v1beta` } }
+        : {}),
+    })),
+  ...(env('CLAUSTRUM_AUTH_E2E_ANTHROPIC') === '1' ? supportedProviders : [])
+    .filter((entry) => entry.service === 'anthropic-platform')
+    .map((entry) => ({
+      ...entry,
+      origins: [ORIGIN],
+      ...(entry.mirror
+        ? { mirror: { ...entry.mirror, baseURL: `${ORIGIN}/platform/v1` } }
         : {}),
     })),
   classA('fixture-a'),
@@ -181,14 +198,28 @@ const plugin = {
     log('enrollment-token-ready')
     const abort = new AbortController()
     const ids = table.map((entry) => entry.hosts.opencode2 as string)
+    const confined =
+      env('CLAUSTRUM_AUTH_E2E_OPENAI') === '1'
+        ? ['openai-platform', 'openai']
+        : env('CLAUSTRUM_AUTH_E2E_ANTHROPIC') === '1'
+          ? ['anthropic-platform', 'anthropic']
+          : []
     // Registered before the installer, so they see each transport as the
     // host built it.
     const observers: { dispose(): Promise<void> }[] = []
-    for (const provider of ids) {
+    for (const provider of [
+      ...ids,
+      ...confined.filter((id) => !ids.includes(id)),
+    ]) {
       observers.push(
         await ctx.session.hook(
           'http.request',
           (draft) => {
+            if (
+              confined.includes(provider) &&
+              new URL(draft.request.url).origin !== ORIGIN
+            )
+              throw new Error('test provider must stay on loopback')
             log('transport', {
               provider,
               sessionID: draft.sessionID,
@@ -206,6 +237,11 @@ const plugin = {
         await ctx.session.hook(
           'experimental.ws.handshake',
           (draft) => {
+            if (
+              confined.includes(provider) &&
+              new URL(draft.url).origin !== ORIGIN.replace(/^http/u, 'ws')
+            )
+              throw new Error('test WebSocket must stay on loopback')
             log('handshake', {
               provider,
               sessionID: draft.sessionID,

@@ -64,16 +64,21 @@ test('34 inventory rows classify per host without parsing credential ids', () =>
         expected: () => ({ kind: 'not-mine' }),
       })
   }
-  for (const [count, id] of [
-    [4, 'anthropic-platform'],
-    [2, 'openai'],
-  ] as const) {
+  for (const [count, id] of [[2, 'openai']] as const) {
     for (let i = 0; i < count; i++)
       rows.push({
         value: fact([id]),
         expected: () => ({ kind: 'refused', code: 'reserved-provider' }),
       })
   }
+  for (let i = 0; i < 4; i++)
+    rows.push({
+      value: fact(['anthropic-platform']),
+      expected: (host) =>
+        host === 'opencode1'
+          ? { kind: 'refused', code: 'not-on-this-host' }
+          : { kind: 'mine', member: 'anthropic-platform' },
+    })
   // A Google row that is not an API key stays with its dedicated plugin;
   // Google's API key is served as google-platform (tested below).
   rows.push({
@@ -201,6 +206,25 @@ test('classification gates are ordered and refusal codes are closed', () => {
   })
 })
 
+test('paid OpenAI and Anthropic require exact API-key rows on OpenCode 2 and Pi', () => {
+  for (const id of ['openai-platform', 'anthropic-platform']) {
+    for (const host of hosts) {
+      const run = (ids = [id], extra: Partial<VaultRowFacts> = {}) =>
+        classifyRow(fact(ids, extra), facts(host))
+      expect(run()).toEqual(
+        host === 'opencode1'
+          ? { kind: 'refused', code: 'not-on-this-host' }
+          : { kind: 'mine', member: id },
+      )
+      expect(run([id, id]).kind).toBe('refused')
+      expect(run([id, 'meta']).kind).toBe('refused')
+      expect(run([id], { authMethod: 'oauth' }).kind).toBe('refused')
+      expect(run([id], { refreshAdapter: 'anthropic' }).kind).toBe('refused')
+      expect(run([id], { categories: ['other'] }).kind).not.toBe('mine')
+    }
+  }
+})
+
 test('authMethod determines custody type regardless of credential id, type hint or refresher', async () => {
   for (const hint of ['apikey', 'oauth', 'unknown']) {
     const h = await harness([
@@ -277,6 +301,8 @@ test('reserved matrix never admits reserved providers alone or beside others', (
     'opencode-go',
     'opencode-zen',
     'google-platform',
+    'openai-platform',
+    'anthropic-platform',
   ])
 })
 

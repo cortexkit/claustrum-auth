@@ -26,6 +26,15 @@ import {
   hostEnrollmentPaths,
 } from '@cortexkit/common-auth/claustrum'
 import { placeholderSecret } from '@cortexkit/common-auth/opencode2'
+import {
+  claudeCodeFields,
+  codexHeaders,
+  platformModels,
+  signature,
+  subscriptionBetas,
+  toolPath,
+  toolResult,
+} from '../../../../core/test/platform-wire.ts'
 import { realVaultRows } from '../../../../core/test/vault-rows.ts'
 import { fixtureEntries } from '../../../../core/test-entry.ts'
 import { resolveOpencodeStateDir } from '../../../src/state-dir.ts'
@@ -847,6 +856,180 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
       },
     )
   })
+
+  test.each(platformModels)(
+    '$provider uses its native transport, replays a tool result, and keeps sign-in separate',
+    async ({ provider, source, model }) => {
+      const anthropic = source === 'anthropic'
+      const credentialId = `apikey:${provider}`
+      const signin = `loopback-${source}-signin-token`
+      const endpoint = anthropic ? 'messages' : 'responses'
+      const paidPath = `/platform/v1/${endpoint}`
+      const sourcePath = `/signin/v1/${endpoint}`
+      await scenario(
+        [
+          { id: credentialId, providerIds: [provider] },
+          {
+            id: `oauth:${source}`,
+            providerIds: [source],
+            credentialType: 'oauth',
+            authMethod: anthropic ? 'oauth' : 'chatgpt',
+            ...(anthropic ? { refreshAdapter: 'anthropic' } : {}),
+          },
+        ],
+        async (run) => {
+          const turn = (id: string, message: string, continued = false) =>
+            run.cli(`turn ${id}`, [
+              'run',
+              '--server',
+              run.serverURL,
+              '--format',
+              'json',
+              '--model',
+              `${id}/${model}`,
+              ...(continued ? ['--continue'] : []),
+              message,
+            ])
+          expect((await run.login(provider)).exit).toBe(0)
+          expect(await run.credentials(provider)).toEqual([
+            expect.objectContaining({
+              type: 'oauth',
+              access: placeholderSecret(provider),
+            }),
+          ])
+          if (anthropic) run.mock.next({ type: 'read-tool' })
+          else run.mock.nextFrame({ type: 'read-tool' })
+          const paid = await turn(provider, `Read ${toolPath} and then answer.`)
+          expect(paid.exit).toBe(0)
+          expect(paid.output).toContain(
+            anthropic ? 'anthropic reply' : 'MOCK-WS-REPLY-',
+          )
+          const secret = run.vault.secret(credentialId)
+          const wire = run.mock.records.filter(({ path }) => path === paidPath)
+          const primary = wire.filter(({ kind }) => kind === 'primary')
+          expect(
+            primary.map(({ method, transport }) => [method, transport]),
+          ).toEqual(
+            Array.from({ length: 2 }, () =>
+              anthropic ? ['POST', undefined] : ['MESSAGE', 'ws'],
+            ),
+          )
+          if (anthropic)
+            expect(wire.filter(({ kind }) => kind === 'handshake')).toEqual([])
+          else expect(wire.some(({ kind }) => kind === 'handshake')).toBe(true)
+          for (const record of wire) {
+            expect(record.server).toBe('mock')
+            expect(record.query ?? '').toBe('')
+            expect(
+              record.headers.filter(([, value]) => value.includes(secret)),
+            ).toEqual([
+              anthropic
+                ? ['x-api-key', secret]
+                : ['authorization', `Bearer ${secret}`],
+            ])
+            expect(
+              record.headers.filter(([name]) => codexHeaders.test(name)),
+            ).toEqual([])
+            expect(JSON.stringify(record)).not.toContain(
+              placeholderSecret(provider),
+            )
+            expect(record.body ?? '').not.toContain(secret)
+            if (anthropic) {
+              const headers = new Map(record.headers)
+              expect(headers.has('authorization')).toBe(false)
+              expect(headers.has('content-encoding')).toBe(false)
+              expect(headers.has('x-app')).toBe(false)
+              expect(headers.has('x-anthropic-billing-header')).toBe(false)
+              expect(headers.get('user-agent') ?? '').not.toMatch(
+                /claude-cli/iu,
+              )
+              expect(headers.get('anthropic-beta') ?? '').not.toMatch(
+                subscriptionBetas,
+              )
+              expect(record.body ?? '').not.toMatch(claudeCodeFields)
+            }
+          }
+          expect(primary[0]?.body).not.toContain(toolResult)
+          expect(primary[1]?.body).toContain(
+            anthropic ? 'tool_result' : 'function_call_output',
+          )
+          expect(primary[1]?.body).toContain(toolResult)
+          if (anthropic) {
+            expect(primary[0]?.body).not.toContain(signature)
+            expect(primary[1]?.body).toContain(`"signature":"${signature}"`)
+            expect(
+              run
+                .events('transport')
+                .filter(
+                  (event) =>
+                    event.provider === provider && event.kind === 'primary',
+                )
+                .map((event) => event.placeholderIn),
+            ).toEqual([['authorization'], ['authorization']])
+          }
+
+          // A loopback OAuth credential under the built-in provider exercises
+          // the host's distinct sign-in slot without a real subscription login.
+          await run.api('POST', '/api/credential', {
+            integrationID: source,
+            label: 'loopback sign-in',
+            value: {
+              type: 'oauth',
+              methodID: 'loopback-signin',
+              access: signin,
+              refresh: 'unused',
+              expires: Date.now() + 3_600_000,
+            },
+          })
+          const original = await turn(source, 'Use the sign-in model.', true)
+          expect(original.exit).toBe(0)
+          const signInWire = run.mock.records.filter(
+            ({ path, kind }) => path === sourcePath && kind === 'primary',
+          )
+          expect(signInWire).toHaveLength(1)
+          expect(signInWire[0]?.authorization).toBe(`Bearer ${signin}`)
+          expect(JSON.stringify(signInWire)).not.toContain(secret)
+          const sessionHeader = (headers: readonly [string, string][] = []) =>
+            new Map(headers).get('x-opencode-session-id')
+          expect(sessionHeader(signInWire[0]?.headers)).toBeTruthy()
+          expect(sessionHeader(signInWire[0]?.headers)).toBe(
+            sessionHeader(primary[0]?.headers),
+          )
+          expect(new Set(run.vault.reads)).toEqual(new Set([credentialId]))
+
+          const from = run.mock.records.length
+          run.mock.nextFrame({ type: 'status', status: 401 })
+          run.mock.next({ type: 'status', status: 401 })
+          const rejected = await turn(
+            provider,
+            'Use the paid model again.',
+            true,
+          )
+          expect(rejected.output).toContain('"type":"error"')
+          const refusal = run.mock.records.slice(from)
+          expect(refusal.length).toBeGreaterThan(0)
+          expect(refusal.every((record) => record.path === paidPath)).toBe(true)
+          expect(run.wire({ server: 'other' })).toEqual([])
+          run.mustNotLeak(secret)
+        },
+        {
+          beforeStart: async (run) => {
+            run.env[
+              anthropic
+                ? 'CLAUSTRUM_AUTH_E2E_ANTHROPIC'
+                : 'CLAUSTRUM_AUTH_E2E_OPENAI'
+            ] = '1'
+            writeFileSync(path.join(run.project, toolPath), `${toolResult}\n`)
+            const config = JSON.parse(readFileSync(run.configFile, 'utf8'))
+            config.providers[source] = {
+              settings: { baseURL: `${run.mock.url}/signin/v1` },
+            }
+            writeFileSync(run.configFile, JSON.stringify(config))
+          },
+        },
+      )
+    },
+  )
 
   beforeAll(async () => {
     scratch = await mkdtemp(path.join(tmpdir(), 'claustrum-auth-oc2-cli-'))

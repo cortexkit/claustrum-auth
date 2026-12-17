@@ -188,6 +188,8 @@ test('every live entry maps its fleet ids to a host id on each host it lists', (
     'opencode-go',
     'opencode-zen',
     'google-platform',
+    'openai-platform',
+    'anthropic-platform',
   ])
   for (const entry of supportedProviders) {
     expect(entry.class).toBe('A')
@@ -195,15 +197,18 @@ test('every live entry maps its fleet ids to a host id on each host it lists', (
     for (const origin of entry.origins)
       expect(new URL(origin).protocol).toBe('https:')
   }
-  // Only xAI is sent over a WebSocket (OpenCode 2's xAI driver), and only to
-  // its own API host over TLS.
+  // OpenCode 2's native Responses drivers may use WebSockets to their own
+  // origins over TLS.
   expect(
     Object.fromEntries(
       supportedProviders.flatMap((entry) =>
         entry.handshakeOrigins ? [[entry.service, entry.handshakeOrigins]] : [],
       ),
     ),
-  ).toEqual({ xai: ['wss://api.x.ai'] })
+  ).toEqual({
+    xai: ['wss://api.x.ai'],
+    'openai-platform': ['wss://api.openai.com'],
+  })
   const hostIds = (host: Host) =>
     Object.fromEntries(
       supportedProviders.flatMap((entry) =>
@@ -233,11 +238,9 @@ test('every live entry maps its fleet ids to a host id on each host it lists', (
   expect(hostIds('opencode2')).toEqual({
     ...opencode2,
     'minimax-coding-plan': 'minimax-coding-plan',
+    'openai-platform': 'openai-platform',
+    'anthropic-platform': 'anthropic-platform',
   })
-  // Pi registers a provider only through pi-ai's bearer apis, so the services
-  // Pi's own catalog does not offer as bearer providers are OpenCode only.
-  // google-platform is the exception: the plugin adds it to Pi on Google's
-  // own api, which sends the key in x-goog-api-key.
   expect(hostIds('pi')).toEqual({
     cerebras: 'cerebras',
     deepseek: 'deepseek',
@@ -249,15 +252,19 @@ test('every live entry maps its fleet ids to a host id on each host it lists', (
     'opencode-go': 'opencode-go',
     'opencode-zen': 'opencode',
     'google-platform': 'google-platform',
+    'openai-platform': 'openai-platform',
+    'anthropic-platform': 'anthropic-platform',
   })
-  // Only google-platform places its key outside Authorization.
   expect(
     Object.fromEntries(
       supportedProviders.flatMap((entry) =>
         entry.placement ? [[entry.service, entry.placement]] : [],
       ),
     ),
-  ).toEqual({ 'google-platform': 'x-goog-api-key' })
+  ).toEqual({
+    'google-platform': 'x-goog-api-key',
+    'anthropic-platform': 'x-api-key',
+  })
 })
 
 test('each shipped origin is the provider API host, and no other host of it is allowed', () => {
@@ -281,6 +288,8 @@ test('each shipped origin is the provider API host, and no other host of it is a
     'opencode-go': ['https://opencode.ai'],
     'opencode-zen': ['https://opencode.ai'],
     'google-platform': ['https://generativelanguage.googleapis.com'],
+    'openai-platform': ['https://api.openai.com'],
+    'anthropic-platform': ['https://api.anthropic.com'],
   })
 })
 
