@@ -206,6 +206,13 @@ class PiRuntime {
     const result = transitionActivation(served.state, event)
     served.state = result.state
     for (const effect of result.effects) await this.#effect(served, effect)
+    // Automatic refusals have no command to report them. Explicit activation
+    // refusals are reported by use(), which has the command's context.
+    if (result.refusal === 'consent-required' && event.type !== 'activate')
+      this.#ctx.ui.notify(
+        activationRefusals['consent-required'](served.provider),
+        'error',
+      )
     return result
   }
 
@@ -447,7 +454,7 @@ class PiRuntime {
     }
   }
 
-  async start(notLocal: boolean, syncIntervalMs: number) {
+  async start(notLocal: boolean, hosted: boolean, syncIntervalMs: number) {
     this.#notLocal = notLocal
     for (const served of this.served.values()) {
       const inspection = await this.queue
@@ -461,6 +468,8 @@ class PiRuntime {
         listed: true,
         placeholder: owned,
         vaultOn: notLocal,
+        hosted,
+        emptySlot: inspection?.slot === 'empty',
       })
       if (served.state.status !== 'owned' || served.state.pending) continue
       if (served.state.released)
@@ -503,7 +512,13 @@ class PiRuntime {
     }
     const routable = vaultOn && this.routable(served)
     let consented = served.state.consented
-    if (vaultOn && routable && !consented && served.state.status !== 'owned') {
+    if (
+      vaultOn &&
+      routable &&
+      !consented &&
+      !served.state.hosted &&
+      served.state.status !== 'owned'
+    ) {
       const models = ctx.modelRegistry
         .getAll()
         .filter((model) => model.provider === provider)
@@ -680,12 +695,14 @@ async function startRuntime(
       marks: new Map(),
     })
   }
-  await startupStep('pi-start', async () =>
-    runtime.start(
-      (await authority()) !== 'local',
+  await startupStep('pi-start', async () => {
+    const initialAuthority = await authority()
+    await runtime.start(
+      initialAuthority !== 'local',
+      initialAuthority === 'host',
       options.syncIntervalMs ?? 5_000,
-    ),
-  )
+    )
+  })
   return runtime
 }
 

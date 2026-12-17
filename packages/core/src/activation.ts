@@ -5,6 +5,9 @@ export interface ActivationState {
   host: Host
   status: 'unlisted' | 'available' | 'owned'
   consented: boolean
+  // Hosted empty-slot consent is derived afresh per start and is never saved.
+  hosted?: boolean
+  emptySlot?: boolean
   released: boolean
   vaultOn: boolean
   routable: boolean
@@ -19,7 +22,14 @@ export type ActivationEffect =
   | 'refresh-registry'
   | 'persist-flags'
 export type ActivationEvent =
-  | { type: 'start'; listed: boolean; placeholder: boolean; vaultOn: boolean }
+  | {
+      type: 'start'
+      listed: boolean
+      placeholder: boolean
+      vaultOn: boolean
+      hosted?: boolean
+      emptySlot?: boolean
+    }
   | { type: 'discovery'; routable: boolean }
   | { type: 'authority'; vaultOn: boolean }
   | {
@@ -47,6 +57,8 @@ export function initialActivation(
     host,
     status: 'unlisted',
     consented: flags.consented ?? false,
+    hosted: false,
+    emptySlot: false,
     released: flags.released ?? false,
     vaultOn: false,
     routable: false,
@@ -82,6 +94,8 @@ export function transitionActivation(
           ? 'owned'
           : 'available'
       state.vaultOn = event.vaultOn
+      state.hosted = event.hosted ?? false
+      state.emptySlot = event.emptySlot ?? false
       state.automatic = state.host === 'pi' && event.vaultOn
       if (event.listed)
         effects.push(
@@ -107,7 +121,11 @@ export function transitionActivation(
       if (state.status === 'unlisted' || !event.routable)
         result.refusal = 'no-vault-account'
       else if (!event.vaultOn) result.refusal = 'vault-mode-off'
-      else if (state.host === 'pi' && !(event.consented ?? state.consented))
+      else if (
+        state.host === 'pi' &&
+        !(event.consented ?? state.consented) &&
+        !(state.hosted && state.emptySlot)
+      )
         result.refusal = 'consent-required'
       else if (state.host === 'opencode1' && event.effectiveKey)
         result.refusal = 'credential-shadowed'
@@ -148,18 +166,24 @@ export function transitionActivation(
       }
       break
   }
+  const consented = state.consented || (state.hosted && state.emptySlot)
   if (
     state.host === 'pi' &&
     state.automatic &&
     state.vaultOn &&
     state.routable &&
-    state.consented &&
+    (consented || state.hosted) &&
     !state.released &&
     state.status === 'available' &&
     !state.pending
   ) {
-    state.automatic = false
-    enter()
+    if (consented) enter()
+    else {
+      // A hosted headless Pi cannot answer the deletion prompt. Refuse its
+      // first automatic attempt rather than leaving it pending on every sync.
+      state.automatic = false
+      result.refusal = 'consent-required'
+    }
   }
   return result
 }

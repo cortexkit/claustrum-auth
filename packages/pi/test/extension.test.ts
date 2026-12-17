@@ -20,7 +20,8 @@ import { createPiExtension, placeholderKey } from '../src/extension.ts'
 import { FlagStore } from '../src/flags.ts'
 import extension from '../src/index.ts'
 import { bearerApi, ownedModels } from '../src/models.ts'
-import { agentDir, scratch } from './harness.ts'
+import { agentDir, scratch, until } from './harness.ts'
+import { waitForPlaceholder } from './scenario.ts'
 
 const model = (id: string, api: string) =>
   ({ id, api, provider: 'p', baseUrl: 'https://p.invalid' }) as Model<Api>
@@ -244,10 +245,15 @@ test('Pi startup refusal names model registration and the remedy without echoing
 async function servedTurn(options: {
   withdraw?: (core: ReturnType<typeof createTestCore>) => void
   hosted?: 'missing' | 'relay'
+  hostedEmptySlot?: boolean
+  hostedOccupiedSlot?: boolean
+  promptForConsent?: boolean
   gateList?: () => Promise<void>
   duringTurn?: (finished: Promise<void>) => Promise<void>
 }) {
-  const h = await harness(options.hosted ? [row('a')] : [])
+  const h = await harness(
+    options.hosted || options.promptForConsent ? [row('a')] : [],
+  )
   if (options.gateList) {
     const list = h.client.listScoped.bind(h.client)
     h.client.listScoped = async (...args) => {
@@ -264,12 +270,21 @@ async function servedTurn(options: {
     enrolled: !options.hosted,
     ...(options.hosted
       ? {
-          auth: {
-            [servedProvider]: { type: 'api_key', key: 'seeded-user-key' },
-          },
+          auth: options.hostedEmptySlot
+            ? {}
+            : {
+                [servedProvider]: {
+                  type: 'api_key',
+                  key: 'seeded-user-key',
+                },
+              },
         }
       : {}),
-    flags: { [servedProvider]: { consented: true } },
+    ...(!options.hostedEmptySlot &&
+    !options.hostedOccupiedSlot &&
+    !options.promptForConsent
+      ? { flags: { [servedProvider]: { consented: true } } }
+      : {}),
   })
   setTestEnv('PI_CODING_AGENT_DIR', agent.agent)
   if (options.hosted === 'missing')
@@ -288,6 +303,7 @@ async function servedTurn(options: {
     | ((args: string, ctx: unknown) => Promise<void>)
     | undefined
   const notices: string[] = []
+  const confirms: { title: string; message: string }[] = []
   const pi = {
     on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) {
       handlers[name] = handler
@@ -314,7 +330,12 @@ async function servedTurn(options: {
       notify(message: string) {
         notices.push(message)
       },
-      confirm: async () => true,
+      confirm: async (title: string, message: string) => {
+        confirms.push({ title, message })
+        if (options.hostedEmptySlot || options.hostedOccupiedSlot)
+          throw new Error('hosted activation asked for consent')
+        return true
+      },
     },
     cwd: process.cwd(),
   } as unknown as ExtensionContext
@@ -333,6 +354,24 @@ async function servedTurn(options: {
     },
   })(pi)
   await handlers.session_start?.({}, context)
+  if (options.hostedEmptySlot)
+    await waitForPlaceholder(agent.authPath, servedProvider)
+  if (options.promptForConsent)
+    await commandHandler?.(`use ${servedProvider}`, context)
+  if (options.hostedOccupiedSlot) {
+    const refusal = `Your Pi login for ${servedProvider} was not removed. Nothing changed.`
+    await until(() => notices.includes(refusal))
+    await handlers.session_shutdown?.({}, context)
+    return {
+      message: '',
+      sends: 0,
+      authorizations: [],
+      relay,
+      confirms,
+      agent,
+      notices,
+    }
+  }
   if (options.withdraw && core) options.withdraw(core)
   const stream = registered?.streamSimple as (
     model: unknown,
@@ -405,8 +444,45 @@ async function servedTurn(options: {
     expect(h.reads).toEqual(reads)
   }
   await handlers.session_shutdown?.({}, context)
-  return { message, sends, authorizations, relay }
+  return { message, sends, authorizations, relay, confirms, agent, notices }
 }
+
+test('hosted Pi with an empty slot activates without calling confirm or saving consent', async () => {
+  const { sends, authorizations, confirms, agent } = await servedTurn({
+    hosted: 'relay',
+    hostedEmptySlot: true,
+  })
+  expect(confirms).toEqual([])
+  expect(sends).toBe(1)
+  expect(authorizations).toEqual(['Bearer secret-a-1'])
+  await expect(
+    readFile(path.join(agent.state, 'pi-activation.json'), 'utf8'),
+  ).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+test('hosted Pi with an occupied slot refuses once without confirm or changing the login', async () => {
+  const { confirms, agent, notices } = await servedTurn({
+    hosted: 'relay',
+    hostedOccupiedSlot: true,
+  })
+  expect(confirms).toEqual([])
+  const refusal = `Your Pi login for ${servedProvider} was not removed. Nothing changed.`
+  expect(notices.filter((notice) => notice === refusal)).toHaveLength(1)
+  expect(JSON.parse(await readFile(agent.authPath, 'utf8'))).toEqual({
+    [servedProvider]: { type: 'api_key', key: 'seeded-user-key' },
+  })
+})
+
+test('non-hosted Pi keeps the existing consent prompt for an empty slot', async () => {
+  const { confirms } = await servedTurn({ promptForConsent: true })
+  expect(confirms).toEqual([
+    {
+      title: 'Let the Claustrum vault serve fixture-a?',
+      message:
+        'Connecting deletes your existing Pi login for fixture-a, if any. Requests for fixture-a then use keys from the vault. Sign in to fixture-a again in Pi after running /claustrum release fixture-a.',
+    },
+  ])
+})
 
 test('hosted Pi without a relay refuses an owned turn without falling back to a native key', async () => {
   const { message, sends } = await servedTurn({ hosted: 'missing' })

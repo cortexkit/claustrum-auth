@@ -7,12 +7,19 @@ import {
   transitionActivation,
 } from '../test-entry.ts'
 
-function start(host: Host, flags = {}, placeholder = false, vaultOn = true) {
+function start(
+  host: Host,
+  flags = {},
+  placeholder = false,
+  vaultOn = true,
+  extra = {},
+) {
   return transitionActivation(initialActivation(host, flags), {
     type: 'start',
     listed: true,
     placeholder,
     vaultOn,
+    ...extra,
   })
 }
 function activate(state: ActivationState, extra = {}) {
@@ -66,6 +73,61 @@ test('activation refusals change neither state nor persisted flags', () => {
   expect(activate(initialActivation('opencode2')).refusal).toBe(
     'no-vault-account',
   )
+})
+
+test('hosted Pi with an empty slot enters automatically without persisting consent', () => {
+  const started = start('pi', {}, false, true, {
+    hosted: true,
+    emptySlot: true,
+  }).state
+  const entered = transitionActivation(started, {
+    type: 'discovery',
+    routable: true,
+  })
+  expect(entered.refusal).toBeUndefined()
+  expect(entered.effects).toEqual(['register-owned', 'enter-slot'])
+  expect(entered.state.consented).toBe(false)
+  expect(entered.state.status).toBe('owned')
+})
+
+test('hosted Pi with an occupied slot refuses automatic entry once and changes nothing', () => {
+  const started = start('pi', {}, false, true, {
+    hosted: true,
+    emptySlot: false,
+  }).state
+  const refused = transitionActivation(started, {
+    type: 'discovery',
+    routable: true,
+  })
+  expect(refused.refusal).toBe('consent-required')
+  expect(refused.effects).toEqual([])
+  expect(refused.state.status).toBe('available')
+  expect(refused.state.consented).toBe(false)
+  const repeated = transitionActivation(refused.state, {
+    type: 'discovery',
+    routable: true,
+  })
+  expect(repeated.refusal).toBeUndefined()
+  expect(repeated.effects).toEqual([])
+})
+
+test('non-hosted Pi still needs explicit consent when its slot is empty', () => {
+  const started = start('pi', {}, false, true, {
+    hosted: false,
+    emptySlot: true,
+  }).state
+  const discovered = transitionActivation(started, {
+    type: 'discovery',
+    routable: true,
+  })
+  expect(discovered.effects).toEqual([])
+  expect(activate(discovered.state).refusal).toBe('consent-required')
+  const confirmed = activate(discovered.state, { consented: true })
+  expect(confirmed.effects).toEqual([
+    'persist-flags',
+    'register-owned',
+    'enter-slot',
+  ])
 })
 
 test('Pi automatic entry waits for first successful discovery and persisted release survives restart', () => {
