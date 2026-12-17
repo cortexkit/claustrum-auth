@@ -21,7 +21,7 @@ async function modelsPi(
     hosted?: boolean
     rows?: ReturnType<typeof row>[]
     beforeList?: () => Promise<void>
-    beforeRefresh?: () => Promise<void>
+    beforeRefresh?: (allowNetwork: boolean | undefined) => Promise<void>
     notify?: () => void
   } = {},
 ) {
@@ -60,10 +60,14 @@ async function modelsPi(
   const ctx = {
     modelRegistry: {
       getAll: () => [{ provider, id: 'm', api: 'openai-completions' }],
-      async refresh() {
-        events.push('refresh started')
-        await options.beforeRefresh?.()
-        events.push('refresh finished')
+      async refresh({ allowNetwork }: { allowNetwork?: boolean } = {}) {
+        const refresh = `refresh (allowNetwork: ${allowNetwork})`
+        events.push(`${refresh} started`)
+        try {
+          await options.beforeRefresh?.(allowNetwork)
+        } finally {
+          events.push(`${refresh} finished`)
+        }
       },
     },
     ui: {
@@ -97,9 +101,9 @@ async function modelsPi(
     notices,
     start: () => handlers.session_start?.({}, ctx),
     stop: () => handlers.session_shutdown?.({}, ctx),
-    async changeRoster() {
+    async changeRoster(...next: ReturnType<typeof row>[]) {
       if (!runtimeCore) throw new Error('Pi did not start')
-      rows.push(row('added'))
+      rows.splice(0, rows.length, ...next)
       await runtimeCore.hub.refresh()
     },
     async waitForSyncs(count: number) {
@@ -109,27 +113,42 @@ async function modelsPi(
   }
 }
 
-test('hosted Pi sends pending before discovery and ready after activation refresh', async () => {
-  const gate = Promise.withResolvers<void>()
+test('hosted Pi sends pending before discovery and ready after ordered local refresh', async () => {
+  const activation = Promise.withResolvers<void>()
+  const local = Promise.withResolvers<void>()
   const pi = await modelsPi({
     rows: [row('initial')],
-    beforeRefresh: () => gate.promise,
+    beforeRefresh: (allowNetwork) =>
+      allowNetwork === false ? local.promise : activation.promise,
   })
   try {
     await pi.start()
     expect(pi.notices).toEqual([[pending, 'info']])
-    await until(() => pi.events.includes('refresh started'))
+    await until(() =>
+      pi.events.includes('refresh (allowNetwork: undefined) started'),
+    )
     expect(pi.notices).toEqual([[pending, 'info']])
-    gate.resolve()
-    await until(() => pi.notices.length >= 2)
-    await pi.waitForSyncs(2)
+    activation.resolve()
+    await until(
+      () =>
+        pi.events.includes('refresh (allowNetwork: false) started') ||
+        pi.notices.length >= 2,
+    )
     expect(pi.events).toEqual([
       'registration',
       pending,
       'discovery',
       'owned registration',
-      'refresh started',
-      'refresh finished',
+      'refresh (allowNetwork: undefined) started',
+      'refresh (allowNetwork: undefined) finished',
+      'refresh (allowNetwork: false) started',
+    ])
+    expect(pi.notices).toEqual([[pending, 'info']])
+    local.resolve()
+    await until(() => pi.notices.length >= 2)
+    await pi.waitForSyncs(2)
+    expect(pi.events.slice(-2)).toEqual([
+      'refresh (allowNetwork: false) finished',
       ready,
     ])
     expect(pi.notices).toEqual([
@@ -138,7 +157,8 @@ test('hosted Pi sends pending before discovery and ready after activation refres
     ])
     await waitForPlaceholder(pi.agent.authPath, provider)
   } finally {
-    gate.resolve()
+    activation.resolve()
+    local.resolve()
     await pi.stop()
   }
 })
@@ -154,7 +174,7 @@ test('hosted Pi signals an empty roster, then once for an added routable provide
       [ready, 'info'],
     ])
     expect(pi.events).not.toContain('owned registration')
-    await pi.changeRoster()
+    await pi.changeRoster(row('added'))
     await until(() => pi.notices.length >= 3)
     await pi.waitForSyncs(2)
     expect(pi.notices).toEqual([
@@ -162,10 +182,12 @@ test('hosted Pi signals an empty roster, then once for an added routable provide
       [ready, 'info'],
       [ready, 'info'],
     ])
-    expect(pi.events.slice(-4)).toEqual([
+    expect(pi.events.slice(-6)).toEqual([
       'owned registration',
-      'refresh started',
-      'refresh finished',
+      'refresh (allowNetwork: undefined) started',
+      'refresh (allowNetwork: undefined) finished',
+      'refresh (allowNetwork: false) started',
+      'refresh (allowNetwork: false) finished',
       ready,
     ])
   } finally {
@@ -173,13 +195,92 @@ test('hosted Pi signals an empty roster, then once for an added routable provide
   }
 })
 
-test('non-hosted Pi sends neither models signal even when a provider activates', async () => {
+test('hosted Pi sends ready after a local refresh for a removed routable provider', async () => {
+  const pi = await modelsPi({ rows: [row('initial')] })
+  try {
+    await pi.start()
+    await until(() => pi.notices.length >= 2)
+    await waitForPlaceholder(pi.agent.authPath, provider)
+    const beforeRemoval = pi.events.length
+    await pi.changeRoster()
+    await pi.waitForSyncs(2)
+    expect(pi.events.slice(beforeRemoval)).toEqual([
+      'discovery',
+      'refresh (allowNetwork: false) started',
+      'refresh (allowNetwork: false) finished',
+      ready,
+    ])
+    expect(pi.notices).toEqual([
+      [pending, 'info'],
+      [ready, 'info'],
+      [ready, 'info'],
+    ])
+  } finally {
+    await pi.stop()
+  }
+})
+
+test('non-hosted Pi sends neither models signal nor an extra refresh on activation', async () => {
   const pi = await modelsPi({ hosted: false, rows: [row('initial')] })
   try {
     await pi.start()
-    await until(() => pi.events.includes('refresh finished'))
+    await until(() =>
+      pi.events.includes('refresh (allowNetwork: undefined) finished'),
+    )
     await pi.waitForSyncs(2)
     expect(pi.notices).toEqual([])
+    expect(pi.events).toEqual([
+      'registration',
+      'discovery',
+      'owned registration',
+      'refresh (allowNetwork: undefined) started',
+      'refresh (allowNetwork: undefined) finished',
+    ])
+  } finally {
+    await pi.stop()
+  }
+})
+
+test('hosted Pi sends ready on refresh failure and once more when an unchanged sync recovers', async () => {
+  let registryAvailable = false
+  let attempts = 0
+  const pi = await modelsPi({
+    async beforeRefresh(allowNetwork) {
+      if (allowNetwork !== false) return
+      attempts++
+      if (!registryAvailable) throw new Error('registry unavailable')
+    },
+  })
+  try {
+    await pi.start()
+    await until(() => pi.notices.length >= 2)
+    const firstReady = pi.events.indexOf(ready)
+    expect(pi.events.slice(firstReady - 2, firstReady + 1)).toEqual([
+      'refresh (allowNetwork: false) started',
+      'refresh (allowNetwork: false) finished',
+      ready,
+    ])
+    await until(() => attempts >= 3)
+    expect(pi.notices).toEqual([
+      [pending, 'info'],
+      [ready, 'info'],
+    ])
+
+    registryAvailable = true
+    await until(() => pi.notices.length >= 3)
+    const recovered = attempts
+    await pi.waitForSyncs(2)
+    expect(attempts).toBe(recovered)
+    expect(pi.events.slice(-3)).toEqual([
+      'refresh (allowNetwork: false) started',
+      'refresh (allowNetwork: false) finished',
+      ready,
+    ])
+    expect(pi.notices).toEqual([
+      [pending, 'info'],
+      [ready, 'info'],
+      [ready, 'info'],
+    ])
   } finally {
     await pi.stop()
   }

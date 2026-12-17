@@ -183,7 +183,7 @@ class PiRuntime {
   #authority: () => Promise<Authority>
   #notLocal = false
   #syncing = false
-  #modelsReady: boolean | undefined
+  #modelsReadiness: 'pending' | 'ready' | 'retry' | undefined
   #timer: ReturnType<typeof setInterval> | undefined
   #latestRefusal = new Map<string, string>()
 
@@ -209,17 +209,22 @@ class PiRuntime {
     this.served.set(served.provider, served)
   }
 
-  // Every slot change, registration and registry refresh of this process runs
-  // through one queue, so ten providers never wait on each other for Pi's
-  // auth.json lock and their order is deterministic.
+  // Queue slot changes, registrations and explicit registry refreshes so
+  // providers in this process never compete for Pi's auth.json lock.
   dispatch(served: Served, event: ActivationEvent) {
     return this.queue.run(async () => {
-      const { registered, registeredModels } = served
+      const {
+        registered,
+        registeredModels,
+        state: { routable },
+      } = served
       const result = await this.#handle(served, event)
       // An unsuccessful activation can restore the old registration. Only
-      // the models left registered at the end of the transition matter to Pi.
+      // the final registration matters, but a provider can gain or lose vault
+      // routes without changing its registration or slot.
       const modelsChanged =
         result.slotChanged ||
+        routable !== served.state.routable ||
         (!registered && !!served.registered) ||
         registeredModels !== served.registeredModels
       return { ...result, modelsChanged }
@@ -506,9 +511,33 @@ class PiRuntime {
         }
       }
     } finally {
-      this.#syncing = false
-      if (this.#modelsReady && modelsChanged) this.#notifyModels('ready')
+      try {
+        if (
+          this.#modelsReadiness &&
+          (modelsChanged || this.#modelsReadiness !== 'ready')
+        )
+          await this.#refreshAndNotifyModels()
+      } finally {
+        this.#syncing = false
+      }
     }
+  }
+
+  #refreshAndNotifyModels() {
+    // Pi starts a refresh without waiting during registration. Run a local
+    // refresh after all queued slot changes and their refresh effects settle.
+    return this.queue.run(async () => {
+      const retrying = this.#modelsReadiness === 'retry'
+      try {
+        await this.#ctx.modelRegistry.refresh({ allowNetwork: false })
+        this.#modelsReadiness = 'ready'
+      } catch {
+        this.#modelsReadiness = 'retry'
+      }
+      // Unblock readers on the first failure, then notify again only on recovery.
+      if (!retrying || this.#modelsReadiness === 'ready')
+        this.#notifyModels('ready')
+    })
   }
 
   #notifyModels(state: 'pending' | 'ready') {
@@ -539,7 +568,7 @@ class PiRuntime {
         await this.dispatch(served, { type: 'release' })
     }
     if (hosted) {
-      this.#modelsReady = false
+      this.#modelsReadiness = 'pending'
       this.#notifyModels('pending')
     }
     this.#core.hub.start()
@@ -549,20 +578,9 @@ class PiRuntime {
     const initial = hosted
       ? waitForRosterDiscovery(discovery).catch(() => {})
       : discovery
-    void initial
-      .then(async () => {
-        try {
-          await this.sync()
-        } finally {
-          if (hosted) {
-            this.#modelsReady = true
-            this.#notifyModels('ready')
-          }
-        }
-      })
-      .catch(() => {})
+    void initial.then(() => this.sync()).catch(() => {})
     this.#timer = setInterval(() => {
-      if (this.#modelsReady === false) return
+      if (this.#modelsReadiness === 'pending') return
       void this.sync().catch(() => {})
     }, syncIntervalMs)
     this.#timer.unref?.()
