@@ -651,6 +651,13 @@ describe.skipIf(!enabled)(`OpenCode 1 real host (${process.platform})`, () => {
       })
       await p.setAuth({ [A]: placeholderA })
       const h = await host(p)
+      // The title can send first, so wait for the first vault account list to
+      // be applied. On a slow runner a turn sent before it gets the plugin's
+      // fail-closed startup refusal, which is not what this test checks.
+      const session = await h.session()
+      expect(await h.command(session, 'accounts')).toContain(
+        `${A}: 1 vault account(s)`,
+      )
       expect((await h.turn(A)).error).toBeUndefined()
       await p.vault({ rows: [] })
       // Wait for the plugin to apply the emptied roster, not just to start
@@ -662,7 +669,6 @@ describe.skipIf(!enabled)(`OpenCode 1 real host (${process.platform})`, () => {
       // refuse locally (the hub fails the stale route before any provider
       // dispatch), but with the consumer's "disabled, removed or changed"
       // text instead of "no vault account".
-      const session = await h.session()
       const appliedBy = Date.now() + 120_000
       for (;;) {
         const accounts = await h.command(session, 'accounts')
