@@ -110,11 +110,24 @@ async function turn(
     cwd: process.cwd(),
     sessionManager: { getSessionId: () => 'pi-session' },
   } as unknown as ExtensionContext
-  createPiExtension({ createCore: (built) => createTestCore(built, [entry]) })(
-    pi,
-  )
+  let core: ReturnType<typeof createTestCore> | undefined
+  createPiExtension({
+    createCore: (built) => {
+      core = createTestCore(built, [entry])
+      return core
+    },
+  })(pi)
   try {
     await handlers.session_start?.({}, context)
+    if (!ownKey) {
+      // Session start launches discovery in the background. Billing cases need
+      // discovery to finish loading the fixture rows before any request starts.
+      if (!core) throw new Error('missing Pi billing core')
+      await core.hub.refresh()
+      expect(core.consumers.get(provider)?.routingRows()).toHaveLength(
+        rows.length,
+      )
+    }
     onReady?.()
     const stream = registered?.streamSimple as (
       ...args: unknown[]
@@ -179,7 +192,10 @@ async function turn(
       expect(requests).toBe(0)
       return message
     }
-    expect(message.stopReason).toBe('stop')
+    expect(
+      message.stopReason,
+      `Pi ended after ${requests} provider request(s): ${message.errorMessage ?? 'no error message'}`,
+    ).toBe('stop')
     expect(includeUsage).toEqual({ include_usage: true })
     return message
   } finally {
