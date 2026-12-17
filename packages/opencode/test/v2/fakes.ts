@@ -7,6 +7,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import path from 'node:path'
 import type { ScopedInventoryRow } from '@cortexkit/claustrum-client'
 import {
+  ClaustrumCredentialError,
   type ClaustrumScopedClient,
   hostEnrollmentPaths,
   vaultAuthority,
@@ -281,6 +282,7 @@ export interface FakeVault {
   connects: number
   mode: 'vault' | 'local'
   offline: boolean
+  refreshFailures: number
   /** Served account ids that differ from the listing (for class B). */
   served: Map<string, string | undefined>
   version: number
@@ -358,6 +360,7 @@ export async function startServer(
     connects: 0,
     mode: options.mode ?? 'vault',
     offline: options.offline ?? false,
+    refreshFailures: 0,
     served: new Map(),
     version: 1,
   }
@@ -377,6 +380,14 @@ export async function startServer(
     async getScoped({ credentialId }) {
       vault.reads.push(credentialId)
       if (vault.offline) throw unreachable()
+      if (vault.refreshFailures > 0) {
+        vault.refreshFailures--
+        throw new ClaustrumCredentialError(
+          'refresh_failed',
+          'transient',
+          'retry',
+        )
+      }
       return {
         credentialId,
         material: `secret-${credentialId}-${vault.version}`,

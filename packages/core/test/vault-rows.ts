@@ -17,6 +17,8 @@ export function apiKeyRow(
     state: 'active',
     recordVersion: 1,
     createdAtMs: null,
+    chargeBasis: 'unknown',
+    chargeBasisSource: 'unknown',
     ...extra,
   }
 }

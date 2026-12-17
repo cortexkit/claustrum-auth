@@ -25,7 +25,10 @@ import {
   selectRoutedKey,
   servingCallbacks,
 } from '@cortexkit/claustrum-auth-core'
-import type { ClaustrumScopedAttempt } from '@cortexkit/common-auth/claustrum'
+import type {
+  ClaustrumScopedAttempt,
+  ClaustrumScopedAuthorizeOptions,
+} from '@cortexkit/common-auth/claustrum'
 import {
   createRequestHistory,
   decideAfterLimit,
@@ -41,6 +44,7 @@ import {
   type EventVerdict,
   type OpenCode2AuthAdapter,
   placeholderSecret,
+  type RequestKind,
 } from '@cortexkit/common-auth/opencode2'
 import { redactCredentialFrame } from '@cortexkit/common-auth/redaction'
 import {
@@ -91,6 +95,14 @@ export interface VaultAttempt {
 /** Identifies a session's socket: the host keeps one per session and kind. */
 export const socketKey = (sessionID: string, kind: string) =>
   `${sessionID}\u0000${kind}`
+
+function authorizeOptions(
+  kind: RequestKind,
+): ClaustrumScopedAuthorizeOptions | undefined {
+  // Automatic titles are the only background requests that read a credential.
+  // Roster and usage bookkeeping do not read credentials; keep-warm is unsupported.
+  return kind === 'title' ? { refreshRetry: false } : undefined
+}
 
 /**
  * What the plugin's own WebSocket hooks share with the adapter of one
@@ -587,7 +599,11 @@ export function createVaultAdapter(
       const observation = limits?.observe(accountId)
       let receipt: ClaustrumScopedAttempt
       try {
-        receipt = await consumer.authorize(accountId, signal)
+        receipt = await consumer.authorize(
+          accountId,
+          signal,
+          authorizeOptions(kind),
+        )
         signal?.throwIfAborted()
         if (routed && receipt.credentialId !== routed.credentialId)
           throw new ClaustrumAuthError('routing-no-answer')
@@ -660,7 +676,8 @@ export function createVaultAdapter(
           consumer: {
             routingRows: () =>
               consumer.routingRows().filter((row) => row.id === accountId),
-            authorize: (route, signal) => consumer.authorize(route, signal),
+            authorize: (route, signal) =>
+              consumer.authorize(route, signal, authorizeOptions(attempt.kind)),
             send: (...args) => consumer.send(...args),
             reportFailure: (...args) => consumer.reportFailure(...args),
           },

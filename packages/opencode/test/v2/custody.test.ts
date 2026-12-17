@@ -44,6 +44,76 @@ function open(host: FakeHost, s = scope(provider), url = socketURL) {
   })
 }
 
+async function requestAuthorization(
+  host: FakeHost,
+  transport: 'http' | 'ws',
+  kind: string,
+) {
+  const s = scope(provider, kind)
+  if (transport === 'ws') return (await open(host, s)).headers.authorization
+  const draft = await trigger(host, 'http.request', {
+    ...s,
+    request: new Request(`${origin}/v1`, { headers: bearer(provider) }),
+  })
+  return draft.request.headers.get('authorization')
+}
+
+const oauthRow = () =>
+  row('a1', {
+    credentialType: 'oauth',
+    authMethod: 'oauth',
+    refreshAdapter: provider,
+  })
+
+test('foreground model requests use the kept token on a transient refresh failure', async () => {
+  const { host, vault } = await startServer({
+    table: [socketEntry],
+    rows: [oauthRow()],
+  })
+  await login(host)
+  expect(await requestAuthorization(host, 'http', 'primary')).toBe(
+    'Bearer secret-a1-1',
+  )
+  vault.version = 2
+  for (const transport of ['http', 'ws'] as const) {
+    for (const kind of ['primary', 'compaction', 'generate']) {
+      vault.reads.length = 0
+      vault.refreshFailures = 1
+      expect(await requestAuthorization(host, transport, kind)).toBe(
+        'Bearer secret-a1-1',
+      )
+      expect(vault.reads).toEqual(['a1'])
+    }
+  }
+})
+
+test('background titles refuse a transient refresh failure without retries or a kept token', async () => {
+  const { host, vault } = await startServer({
+    table: [socketEntry],
+    rows: [oauthRow()],
+  })
+  await login(host)
+  for (const transport of ['http', 'ws'] as const) {
+    vault.reads.length = 0
+    vault.refreshFailures = 1
+    await expect(
+      requestAuthorization(host, transport, 'title'),
+    ).rejects.toThrow('the Claustrum vault did not authorize an account')
+    expect(vault.reads).toEqual(['a1'])
+  }
+  for (const transport of ['http', 'ws'] as const) {
+    expect(await requestAuthorization(host, transport, 'primary')).toBe(
+      'Bearer secret-a1-1',
+    )
+    vault.reads.length = 0
+    vault.refreshFailures = 1
+    await expect(
+      requestAuthorization(host, transport, 'title'),
+    ).rejects.toThrow('the Claustrum vault did not authorize an account')
+    expect(vault.reads).toEqual(['a1'])
+  }
+})
+
 test('the handshake origin is checked again after the vault issues the receipt', async () => {
   const handshakeOrigins = [ws]
   const { host, lastCore, vault } = await startServer({
