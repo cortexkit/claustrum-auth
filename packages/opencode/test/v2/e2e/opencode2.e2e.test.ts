@@ -749,6 +749,12 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
     await scenario(
       [{ id: credentialId, providerIds: ['google'] }],
       async (run) => {
+        // Login looks up integrations once after a 5 s plugin wait. On a slow
+        // runner this first command can come before the plugin has loaded.
+        await run.waitForIntegration(
+          'google-platform',
+          AbortSignal.timeout(30_000),
+        )
         expect((await run.login('google-platform')).exit).toBe(0)
         const listed = new URL('/api/model', run.serverURL)
         listed.searchParams.set('location[directory]', run.project)
