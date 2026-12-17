@@ -681,6 +681,11 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
         },
       ],
       async (run) => {
+        // The CLI only looks up the integration once after waiting for plugins.
+        await run.waitForIntegration(
+          'google-platform',
+          AbortSignal.timeout(30_000),
+        )
         expect((await run.login('google-platform')).exit).toBe(0)
         expect(await run.credentials('google-platform')).toEqual([
           expect.objectContaining({
@@ -890,6 +895,8 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
               ...(continued ? ['--continue'] : []),
               message,
             ])
+          // The CLI only looks up the integration once after waiting for plugins.
+          await run.waitForIntegration(provider, AbortSignal.timeout(30_000))
           expect((await run.login(provider)).exit).toBe(0)
           expect(await run.credentials(provider)).toEqual([
             expect.objectContaining({
