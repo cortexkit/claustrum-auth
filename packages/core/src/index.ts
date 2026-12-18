@@ -63,6 +63,7 @@ export {
 } from './providers.js'
 export type { RoutedKey } from './routing.js'
 export {
+  checkRoutedModelRetired,
   hasVaultRoutingAccessor,
   reportRoutedBackoff,
   reportRoutedBalance,

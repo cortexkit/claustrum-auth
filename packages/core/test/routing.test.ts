@@ -12,12 +12,100 @@ import {
   row,
   withProviderHarness,
 } from './fakes.ts'
+import {
+  retiredBody,
+  retiredChoice,
+  retiredReport,
+} from './model-retired-fixture.ts'
 import { testTiming, withTestTiming } from './phase-timing.ts'
 import { platformModels } from './platform-wire.ts'
 import { installRoutingAccessor } from './routing-accessor-fixture.ts'
 import { routing } from './routing-fixtures.ts'
 
 const backoffNow = Date.UTC(2026, 0, 1)
+
+const retirementCases: {
+  name: string
+  host?: 'pi' | 'opencode1'
+  admission?: boolean
+  body?: string
+  status?: number
+  provider?: string
+  reported?: boolean
+}[] = [
+  { name: 'Pi admitted 410', host: 'pi', reported: true },
+  { name: 'OpenCode 1 admitted 410', host: 'opencode1', reported: true },
+  { name: 'no admission id', admission: false },
+  { name: 'another error type', body: '{"error":{"type":"OtherError"}}' },
+  {
+    name: 'code instead of type',
+    body: '{"error":{"code":"ModelDeprecated"}}',
+  },
+  { name: 'invalid JSON', body: `${retiredBody} trailing text` },
+  { name: 'oversized JSON', body: `${retiredBody}${' '.repeat(64 * 1024)}` },
+  { name: '404', status: 404 },
+  { name: 'another provider', provider: 'deepseek' },
+]
+
+test.each(retirementCases)(
+  'routing model retirement: $name',
+  async (scenario) => {
+    const {
+      provider = 'opencode-go',
+      host = 'pi',
+      status = 410,
+      body = retiredBody,
+      admission = true,
+      reported = false,
+    } = scenario
+    const entry = supportedProviders.find((item) => item.service === provider)
+    if (!entry) throw new Error(`missing ${provider} provider`)
+    await withProviderHarness(
+      [
+        row('other', { providerIds: [provider] }),
+        row('c', { accountId: 'a', providerIds: [provider] }),
+      ],
+      host,
+      entry,
+      async (h) => {
+        const { calls, reports } = routing(async () =>
+          admission
+            ? retiredChoice
+            : {
+                account_id: retiredChoice.account_id,
+                credential_id: retiredChoice.credential_id,
+                admissionId: retiredChoice.admission_id,
+              },
+        )
+        const serve = createFetch({
+          entry,
+          placeholder,
+          consumer: h.consumer,
+          host,
+          routing: {
+            sessionId: 'session',
+            provider,
+            modelId: retiredReport.model,
+          },
+          fetch: async (input) => {
+            expect(new Request(input).headers.get('authorization')).toBe(
+              `Bearer ${h.secretOf('c')}`,
+            )
+            return new Response(body, { status })
+          },
+        })
+        const response = await serve(`${entry.origins[0]}/chat/completions`, {
+          headers: bearer,
+        })
+        expect(response.status).toBe(status)
+        expect(await response.text()).toBe(body)
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        expect(reports).toEqual(reported ? [retiredReport] : [])
+        expect(calls.map(({ request }) => request.provider)).toEqual([provider])
+      },
+    )
+  },
+)
 
 for (const host of ['opencode1', 'pi'] as const) {
   test(`routing ${host}: OAuth-only subscriptions serve without asking routing`, async () => {

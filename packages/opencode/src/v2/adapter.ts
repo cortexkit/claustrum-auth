@@ -4,6 +4,7 @@ import {
   BillingAttempt,
   ClaustrumAuthError,
   checkHandshakeOrigin,
+  checkRoutedModelRetired,
   hasBalanceRule,
   hasBillingAccessor,
   hasVaultRoutingAccessor,
@@ -90,6 +91,7 @@ export interface VaultAttempt {
   billingAttempt?: number
   routed?: RoutedKey
   routingRefusalReported?: boolean
+  modelRetiredCheckStarted?: boolean
 }
 
 /** Identifies a session's socket: the host keeps one per session and kind. */
@@ -739,8 +741,17 @@ export function createVaultAdapter(
     answeredBy({ response, attempt }) {
       // The installer wraps response streams before rewriteResponse. Capture
       // our in-memory refusal identity first; provider text cannot forge it.
-      if (attempt.data && isLocalLimitRefusal(response))
-        attempt.data.localRefusal = localLimitRetry(response)
+      const data = attempt.data
+      if (data && isLocalLimitRefusal(response))
+        data.localRefusal = localLimitRetry(response)
+      else if (data?.receipt && !data.modelRetiredCheckStarted)
+        data.modelRetiredCheckStarted = checkRoutedModelRetired(
+          data.routed,
+          attempt.sessionID,
+          options.provider,
+          attempt.modelID,
+          response,
+        )
       return undefined
     },
     async rewriteResponse({ response, attempt }) {

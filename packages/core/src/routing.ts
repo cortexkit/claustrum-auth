@@ -36,6 +36,7 @@ export interface RoutedKey {
   routeId: string
   accountId: string
   credentialId: string
+  admissionId?: string
 }
 
 export async function selectRoutedKey(
@@ -85,7 +86,86 @@ export async function selectRoutedKey(
   )
   if (!answer) throw new ClaustrumAuthError('routing-no-answer')
   if ('refused' in answer) throw new ClaustrumAuthError('routing-declined')
-  return answer.candidate
+  return answer.admissionId === undefined
+    ? answer.candidate
+    : { ...answer.candidate, admissionId: answer.admissionId }
+}
+
+const retiredBodyMaxBytes = 64 * 1024
+const retiredBodyTimeoutMs = 2000
+
+async function readRetiredBody(
+  response: Response,
+): Promise<string | undefined> {
+  const reader = response.clone().body?.getReader()
+  if (!reader) return undefined
+  let expired = false
+  const cancel = () => {
+    // Cancel only the inspection branch. The clone shares the source with the
+    // original response, so cancellation can wait for its consumer to finish.
+    void reader.cancel().catch(() => {})
+  }
+  const timer = setTimeout(() => {
+    expired = true
+    cancel()
+  }, retiredBodyTimeoutMs)
+  timer.unref()
+  try {
+    const decoder = new TextDecoder('utf-8', { fatal: true })
+    let bytes = 0
+    let text = ''
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (expired) return undefined
+      if (done) return text + decoder.decode()
+      bytes += value.byteLength
+      if (bytes > retiredBodyMaxBytes) return undefined
+      text += decoder.decode(value, { stream: true })
+    }
+  } finally {
+    clearTimeout(timer)
+    if (!expired) cancel()
+    reader.releaseLock()
+  }
+}
+
+/** Starts optional inspection without waiting for the body or routing. */
+export function checkRoutedModelRetired(
+  key: RoutedKey | undefined,
+  sessionId: string | undefined,
+  provider: string,
+  model: string,
+  response: Response,
+): boolean {
+  const admissionId = key?.admissionId
+  if (
+    !key ||
+    !admissionId ||
+    !sessionId ||
+    provider !== 'opencode-go' ||
+    !model ||
+    response.status !== 410
+  )
+    return false
+  void readRetiredBody(response)
+    .then((text) => {
+      if (text === undefined) return
+      const body = JSON.parse(text) as { error?: { type?: unknown } } | null
+      if (body?.error?.type !== 'ModelDeprecated') return
+      reportRouting({
+        kind: 'model_retired',
+        sessionId,
+        accountId: key.accountId,
+        credentialId: key.credentialId,
+        admissionId,
+        provider,
+        model,
+        status: 410,
+        providerCode: 'ModelDeprecated',
+      })
+    })
+    .catch(() => {})
+  return true
 }
 
 export async function reportRoutedBalance(

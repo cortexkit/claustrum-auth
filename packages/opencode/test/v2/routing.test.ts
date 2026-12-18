@@ -1,12 +1,17 @@
 import { expect, mock, test } from 'bun:test'
 import { placeholderSecret } from '@cortexkit/common-auth/opencode2'
-import { harness, row } from '../../../core/test/fakes.ts'
+import { harness, row, withProviderHarness } from '../../../core/test/fakes.ts'
+import {
+  retiredBody,
+  retiredChoice,
+  retiredReport,
+} from '../../../core/test/model-retired-fixture.ts'
 import { installRoutingAccessor } from '../../../core/test/routing-accessor-fixture.ts'
 import {
   capacityRouting,
   routing,
 } from '../../../core/test/routing-fixtures.ts'
-import { fixtureEntries } from '../../../core/test-entry.ts'
+import { fixtureEntries, supportedProviders } from '../../../core/test-entry.ts'
 import {
   createVaultAdapter,
   type VaultAdapterOptions,
@@ -170,6 +175,93 @@ function routingClock() {
     },
   }
 }
+
+test('routing OC2 reports ModelDeprecated exactly once for the admitted attempt', async () => {
+  const provider = 'opencode-go'
+  const entry = supportedProviders.find((item) => item.service === provider)
+  if (!entry) throw new Error('missing OpenCode Go provider')
+  await withProviderHarness(
+    [
+      row('c', { accountId: 'a', providerIds: [provider] }),
+      row('other', { providerIds: [provider] }),
+    ],
+    'opencode2',
+    entry,
+    async (h) => {
+      const { calls, reports } = routing(async (call) => ({
+        ...retiredChoice,
+        admission_id: call === 1 ? retiredChoice.admission_id : 'later-choice',
+      }))
+      const adapter = createVaultAdapter({
+        entry,
+        provider,
+        consumer: async () => h.consumer,
+        rateLimitMarks: new Map(),
+      })
+      const requestScope = {
+        ...scope,
+        providerID: provider,
+        modelID: retiredReport.model,
+      }
+      const pick = { ...requestScope, phase: 'request' as const }
+      const accountId = await adapter.chooseAccount(pick)
+      if (typeof accountId !== 'string') throw new Error('expected account')
+      const { attempt: data } = await adapter.accountHeaders({
+        ...requestScope,
+        accountId,
+      })
+      if (!data || typeof data !== 'object') throw new Error('missing attempt')
+      const attempt = {
+        ...requestScope,
+        attemptId: 'retired-attempt',
+        transport: 'http' as const,
+        accountId,
+        data,
+      }
+      const request = new Request(
+        `${entry.origins[0]}/zen/go/v1/chat/completions`,
+        {
+          headers: { authorization: `Bearer ${placeholderSecret(provider)}` },
+        },
+      )
+      const sent = await adapter.rewriteRequest?.({
+        ...requestScope,
+        request,
+        accountId,
+        attempt,
+      })
+      expect(sent?.headers.get('authorization')).toBe(
+        `Bearer ${h.secretOf('c')}`,
+      )
+      if (!sent) throw new Error('missing rewritten request')
+
+      // Another selection for the same session must not overwrite this admission.
+      expect(await adapter.chooseAccount(pick)).toBe(accountId)
+      const response = new Response(retiredBody, { status: 410 })
+      await adapter.answeredBy?.({ request: sent, response, attempt })
+      await adapter.answeredBy?.({ request: sent, response, attempt })
+      const refusal = await adapter.rewriteResponse?.({
+        ...requestScope,
+        request: sent,
+        accountId,
+        response,
+        attempt,
+      })
+      expect(refusal?.status).toBe(410)
+      expect(await refusal?.text()).toBe(retiredBody)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(
+        reports.filter(
+          (report) => (report as { kind?: string }).kind !== 'billing',
+        ),
+      ).toEqual([retiredReport])
+      expect(calls.map(({ session }) => session)).toEqual([
+        requestScope.sessionID,
+        requestScope.sessionID,
+      ])
+    },
+  )
+})
 
 test('routing OC2 marks only primary asks and preserves roster selection without an accessor', async () => {
   const { send, adapter, h } = await world()

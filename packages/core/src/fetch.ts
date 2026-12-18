@@ -22,6 +22,7 @@ import {
   redactResponse,
 } from './placement.js'
 import {
+  checkRoutedModelRetired,
   reportRoutedBackoff,
   reportRoutedBalance,
   routedCompletion,
@@ -391,6 +392,14 @@ export function createFetch(options: FetchOptions): CoreFetch {
           accountId: route,
         }
         const observedAt = now()
+        if (options.routing)
+          checkRoutedModelRetired(
+            routed,
+            options.routing.sessionId,
+            options.routing.provider,
+            options.routing.modelId,
+            response,
+          )
         if (response.status === 429)
           reportRoutedBackoff(
             routed,
