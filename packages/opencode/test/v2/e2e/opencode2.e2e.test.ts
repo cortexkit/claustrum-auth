@@ -269,7 +269,11 @@ class Scenario {
     return { exit: host.child.exitCode, output }
   }
 
-  login(provider: string) {
+  async login(provider: string) {
+    // The CLI reads the integration catalog once after its own bounded plugin
+    // wait. Wait for this method so cold plugin startup cannot look like an
+    // unknown integration.
+    await this.waitForIntegration(provider, AbortSignal.timeout(30_000))
     return this.cli(`login ${provider}`, [
       'auth',
       'login',
@@ -681,11 +685,6 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
         },
       ],
       async (run) => {
-        // The CLI only looks up the integration once after waiting for plugins.
-        await run.waitForIntegration(
-          'google-platform',
-          AbortSignal.timeout(30_000),
-        )
         expect((await run.login('google-platform')).exit).toBe(0)
         expect(await run.credentials('google-platform')).toEqual([
           expect.objectContaining({
@@ -769,12 +768,6 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
     await scenario(
       [{ id: credentialId, providerIds: ['google'] }],
       async (run) => {
-        // Login looks up integrations once after a 5 s plugin wait. On a slow
-        // runner this first command can come before the plugin has loaded.
-        await run.waitForIntegration(
-          'google-platform',
-          AbortSignal.timeout(30_000),
-        )
         expect((await run.login('google-platform')).exit).toBe(0)
         const listed = new URL('/api/model', run.serverURL)
         listed.searchParams.set('location[directory]', run.project)
@@ -895,8 +888,6 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
               ...(continued ? ['--continue'] : []),
               message,
             ])
-          // The CLI only looks up the integration once after waiting for plugins.
-          await run.waitForIntegration(provider, AbortSignal.timeout(30_000))
           expect((await run.login(provider)).exit).toBe(0)
           expect(await run.credentials(provider)).toEqual([
             expect.objectContaining({
@@ -1341,8 +1332,19 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
         'fixture-o',
         'xai',
       ])
-      // A reserved provider never gets the vault method.
-      expect((await run.login('openai')).exit).not.toBe(0)
+      // A reserved provider never gets the vault method. All plugin methods are
+      // already registered above, so invoke the CLI directly: login() waits for
+      // the method this provider must not have.
+      const reserved = await run.cli('reserved provider login', [
+        'auth',
+        'login',
+        'openai',
+        '--server',
+        run.serverURL,
+        '--method',
+        METHOD,
+      ])
+      expect(reserved.exit).not.toBe(0)
 
       // Class A, owned: the vault key in Authorization; the placeholder never.
       expect((await run.turn('fixture-a')).exit).toBe(0)
@@ -1651,8 +1653,6 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
     ]
     await scenario(rows, async (run) => {
       const { vault, mock } = run
-      // The CLI only looks up the integration once after waiting for plugins.
-      await run.waitForIntegration('fixture-a', AbortSignal.timeout(30_000))
       // The session starts on the user's own key (foreign). Its first call
       // gets a 429 with a wait long enough to switch the login to the vault
       // method meanwhile, so the host's retry of the same turn goes out
