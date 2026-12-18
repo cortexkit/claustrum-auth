@@ -18,6 +18,8 @@ export interface PiTestConfig {
   /** Base URL of the fake vault. */
   vault: string
   syncMs?: number
+  /** Emit this notice once the hub has committed a complete discovery. */
+  discoveryNotice?: string
   /** A file that receives one line per provider registration. */
   registrations?: string
   /**
@@ -126,10 +128,23 @@ const client: ClaustrumScopedClient = {
 }
 
 const table = config.shipped ? shippedEntries : piFixtureEntries
+let notifyDiscovery: (() => void) | undefined
 const extension = createPiExtension({
   table,
   createCore: (options) => {
     const core = createTestCore(options, table)
+    const notify = notifyDiscovery
+    if (notify) {
+      const refresh = core.hub.refresh.bind(core.hub)
+      let reported = false
+      core.hub.refresh = async () => {
+        await refresh()
+        if (!reported && core.hub.refusals()) {
+          reported = true
+          notify()
+        }
+      }
+    }
     const block = config.blockRoster
     if (!block) return core
     const target = core.hub.rosterPath(block.provider)
@@ -152,6 +167,12 @@ const extension = createPiExtension({
 })
 
 export default function claustrumAuthTest(pi: ExtensionAPI) {
+  const notice = config.discoveryNotice
+  if (notice) {
+    pi.on('session_start', (_event, ctx) => {
+      notifyDiscovery = () => ctx.ui.notify(notice, 'info')
+    })
+  }
   if (config.runtime)
     appendFileSync(
       config.runtime,

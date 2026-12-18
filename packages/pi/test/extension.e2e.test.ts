@@ -99,7 +99,11 @@ describe.skipIf(!e2e)('Pi extension on the real host', () => {
         .split('\n')
         .find((line) => line === '/claustrum use fixture-a')
       expect(printed).toBeDefined()
-      const pi = await launch()
+      const discoveryNotice = 'Pi test vault discovery committed'
+      const pi = await launch({ config: { discoveryNotice } })
+      // The first discovery commits every roster file, which can be slow on
+      // Windows runners. /claustrum use waits for that discovery before consent.
+      await pi.waitForNotice(discoveryNotice)
       expect(await pi.slash(printed as string)).toContain(
         'fixture-a now uses keys from the Claustrum vault',
       )

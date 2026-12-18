@@ -137,6 +137,10 @@ describe.skipIf(!enabled)(`OpenCode 1 real host (${process.platform})`, () => {
       )
       await stopAll()
       h = await host(p)
+      // Wait for this host's vault account list before its first turn.
+      expect(await h.command(await h.session(), 'refusals')).toContain(
+        'Rows left to other plugins: 0',
+      )
       expect((await h.turn(A)).error).toBeUndefined()
       expect(turns().map((request) => request.headers.authorization)).toEqual([
         'Bearer setup-vault-key',

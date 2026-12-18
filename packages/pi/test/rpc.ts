@@ -19,6 +19,7 @@ export class PiRpc {
   #child: ChildProcess
   #buffer = ''
   #next = 0
+  #noticeWaiters = new Map<string, PromiseWithResolvers<void>>()
   confirm: boolean | undefined
   exited: Promise<number | null>
 
@@ -61,7 +62,11 @@ export class PiRpc {
       }
       this.records.push(record)
       if (record.type !== 'extension_ui_request') continue
-      if (record.method === 'notify') this.notices.push(String(record.message))
+      if (record.method === 'notify') {
+        const message = String(record.message)
+        this.notices.push(message)
+        this.#noticeWaiters.get(message)?.resolve()
+      }
       if (record.method === 'confirm') {
         this.confirms.push({
           title: String(record.title),
@@ -110,6 +115,26 @@ export class PiRpc {
     if (response.success === false)
       throw new Error(`${command.type} failed: ${response.error}`)
     return response.data as Record<string, unknown> | undefined
+  }
+
+  /** Wait for a readiness notice under the enclosing test's deadline. */
+  async waitForNotice(message: string) {
+    if (this.notices.includes(message)) return
+    const waiter =
+      this.#noticeWaiters.get(message) ?? Promise.withResolvers<void>()
+    this.#noticeWaiters.set(message, waiter)
+    try {
+      await Promise.race([
+        waiter.promise,
+        this.exited.then((code) => {
+          throw new Error(
+            `Pi exited (${code ?? this.#child.signalCode}) before sending ${message}: ${this.stderr}`,
+          )
+        }),
+      ])
+    } finally {
+      this.#noticeWaiters.delete(message)
+    }
   }
 
   /** Run a slash command and wait for the notice it ends with. */
