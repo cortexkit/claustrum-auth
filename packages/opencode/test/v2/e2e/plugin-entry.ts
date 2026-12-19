@@ -318,16 +318,20 @@ const plugin = {
         )
       },
     })
-    if (env('CLAUSTRUM_AUTH_E2E_GOOGLE') === '1') {
+    for (const [provider, event] of [
+      ['google-platform', 'google-response'],
+      ['anthropic-platform', 'anthropic-response'],
+    ] as const) {
+      if (!ids.includes(provider)) continue
       observers.push(
         await ctx.session.hook(
           'http.response',
           (draft) =>
-            log('google-response', {
+            log(event, {
               kind: draft.kind,
               status: draft.response.status,
             }),
-          { providerID: 'google-platform' },
+          { providerID: provider },
         ),
       )
     }

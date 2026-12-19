@@ -855,6 +855,81 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
     )
   })
 
+  test('anthropic-platform returns the cross-origin 307 without forwarding x-api-key', async () => {
+    const platform = platformModels.find(
+      ({ provider }) => provider === 'anthropic-platform',
+    )
+    if (!platform) throw new Error('missing anthropic-platform fixture model')
+    const { provider, model } = platform
+    const credentialId = `apikey:${provider}`
+    await scenario(
+      [{ id: credentialId, providerIds: [provider] }],
+      async (run) => {
+        expect((await run.login(provider)).exit).toBe(0)
+        const secret = run.vault.secret(credentialId)
+        run.mock.next({
+          type: 'redirect',
+          status: 307,
+          location: () => `${run.mock.otherURL}/redirect-landing/v1/messages`,
+        })
+        await run.cli('turn anthropic-platform redirect', [
+          'run',
+          '--server',
+          run.serverURL,
+          '--format',
+          'json',
+          '--model',
+          `${provider}/${model}`,
+          'Say hello.',
+        ])
+        const redirects = run.mock.records.filter(
+          (record) => record.behavior === 'redirect',
+        )
+        expect(
+          redirects.map(({ server, path, headers }) => [
+            server,
+            path,
+            new Map(headers).get('x-api-key'),
+          ]),
+        ).toEqual([['mock', '/platform/v1/messages', secret]])
+        expect(run.wire({ server: 'other' })).toEqual([])
+        expect(
+          run
+            .events('anthropic-response')
+            .find(({ kind }) => kind === 'primary')?.status,
+        ).toBe(307)
+        const reports = readFileSync(
+          path.join(run.root, 'billing.jsonl'),
+          'utf8',
+        )
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line))
+        expect(
+          reports.filter(
+            (row) => row.request_kind === 'primary' && row.status === 307,
+          ),
+        ).toEqual([
+          expect.objectContaining({
+            provider,
+            credential_id: credentialId,
+            outcome: 'failed',
+          }),
+        ])
+        run.mustNotLeak(secret)
+      },
+      {
+        beforeStart: async (run) => {
+          run.env.CLAUSTRUM_AUTH_E2E_ANTHROPIC = '1'
+          run.env.CLAUSTRUM_AUTH_E2E_BILLING = path.join(
+            run.root,
+            'billing.jsonl',
+          )
+        },
+      },
+    )
+  })
+
   test.each(platformModels)(
     '$provider uses its native transport, replays a tool result, and keeps sign-in separate',
     async ({ provider, source, model }) => {
