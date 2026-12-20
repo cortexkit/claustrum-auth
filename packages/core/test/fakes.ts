@@ -60,6 +60,13 @@ export function testLifetime() {
 interface HarnessOptions {
   refresh?: boolean
   beforeDispose?: () => Promise<unknown>
+  cleanup?: HarnessCleanup
+  signal?: AbortSignal
+}
+
+interface HarnessCleanup {
+  dispose?: () => Promise<void>
+  removeScratch?: () => Promise<void>
 }
 
 /**
@@ -148,11 +155,23 @@ export async function withProviderHarness(
   ) => Promise<void>,
 ) {
   const lifetime = testLifetime()
+  const cleanup: HarnessCleanup = {}
+  afterThisTest(async () => {
+    // A timeout can land before setup has registered its hub or scratch folder.
+    // Drain both setup (including private writes) and fetch before using them.
+    await lifetime.close()
+    try {
+      await cleanup.dispose?.()
+    } finally {
+      await cleanup.removeScratch?.()
+    }
+  })
   await lifetime.run(async (signal) => {
     const member = entry.hosts[host]
     if (!member) throw new Error(`no ${entry.service} member on ${host}`)
     const h = await withTable(rows, host, [entry], member, undefined, {
-      beforeDispose: lifetime.close,
+      cleanup,
+      signal,
     })
     signal.throwIfAborted()
     await run(h, signal)
@@ -176,10 +195,13 @@ async function withTable(
       : path.join(import.meta.dir, '..', '..', '..', 'target', 'scratch')
   await mkdir(scratch, { recursive: true })
   const dir = await mkdtemp(path.join(scratch, 'core-'))
-  // Arm this test's cleanup before tracking the folder: the leak check
-  // above must not see the folder this test just created.
-  afterThisTest(() => removeScratch(dir))
+  const remove = () => removeScratch(dir)
+  // Arm unscoped cleanup before tracking the folder so the leak check does
+  // not see the folder this test just created.
+  if (options?.cleanup) options.cleanup.removeScratch = remove
+  else afterThisTest(remove)
   liveDirs.add(dir)
+  options?.signal?.throwIfAborted()
   const tokenPath = path.join(dir, 'token.json')
   await testTiming().phase('token private write', () =>
     writeJsonAtomic(tokenPath, {
@@ -187,6 +209,7 @@ async function withTable(
       token_generation: 1,
     }),
   )
+  options?.signal?.throwIfAborted()
   const reads: string[] = []
   const reports: Parameters<
     ClaustrumScopedClient['reportAuthFailureScoped']
@@ -251,7 +274,8 @@ async function withTable(
     await core.disposeLimits()
     await core.hub.dispose()
   }
-  afterThisTest(close)
+  if (options?.cleanup) options.cleanup.dispose = close
+  else afterThisTest(close)
   if (options?.refresh !== false) await core.hub.refresh()
   const consumer = core.consumers.get(firstMember)
   if (!consumer) throw new Error(`missing ${firstMember} member`)

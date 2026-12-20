@@ -4,10 +4,10 @@
 // catch that when another file imported the fakes first, as in
 // `bun test packages/core/test`, where classification.test.ts loads before
 // this file.
-import { expect, test } from 'bun:test'
+import { expect, onTestFinished, test } from 'bun:test'
 import { existsSync } from 'node:fs'
-import { readdir } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { createFetch } from '../src/index.ts'
 import { fixtureEntries, supportedProviders } from '../test-entry.ts'
 import {
@@ -127,4 +127,65 @@ test('a harness lifetime closed during setup never starts its late fetch', async
   await work
   expect(sends).toBe(0)
   expect(lifetime.signal.aborted).toBe(true)
+})
+
+test('a provider fixture timed out during setup removes scratch before the next test', async () => {
+  const scratch = join(import.meta.dir, '../../../target/scratch')
+  await mkdir(scratch, { recursive: true })
+  const root = await mkdtemp(join(scratch, 'provider-timeout-'))
+  onTestFinished(() => rm(root, { recursive: true, force: true }))
+  const fakes = JSON.stringify(new URL('./fakes.ts', import.meta.url).href)
+  const entry = JSON.stringify(
+    new URL('../test-entry.ts', import.meta.url).href,
+  )
+  const file = join(root, 'timeout.test.ts')
+  // Run a real timeout in a child so the expected failure does not fail this suite.
+  await writeFile(
+    file,
+    `
+import { expect, spyOn, test } from 'bun:test'
+import { existsSync } from 'node:fs'
+import * as fs from 'node:fs/promises'
+import { vaultRowFor, withProviderHarness } from ${fakes}
+import { supportedProviders } from ${entry}
+
+let dir
+let served = false
+test('provider setup times out', async () => {
+  const entry = supportedProviders[0]
+  const mkdtemp = fs.mkdtemp
+  spyOn(fs, 'mkdtemp').mockImplementation(async (prefix) => {
+    dir = await mkdtemp(prefix)
+    await Bun.sleep(200)
+    return dir
+  })
+  await withProviderHarness([vaultRowFor(entry)], 'opencode1', entry, async () => {
+    served = true
+  })
+}, 50)
+
+test('next test sees no abandoned scratch', () => {
+  expect(typeof dir).toBe('string')
+  expect(existsSync(dir)).toBe(false)
+  expect(served).toBe(false)
+})
+`,
+  )
+  const child = Bun.spawn([process.execPath, 'test', file], {
+    cwd: root,
+    stdout: 'pipe',
+    stderr: 'pipe',
+    env: { ...process.env, NO_COLOR: '1' },
+  })
+  const [code, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ])
+  const output = stdout + stderr
+  expect(code).toBe(1)
+  expect(output).toContain('(fail) provider setup times out')
+  expect(output).toContain('this test timed out after 50ms')
+  expect(output).toContain('(pass) next test sees no abandoned scratch')
+  expect(output).not.toContain('Unhandled error')
 })
