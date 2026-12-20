@@ -170,6 +170,8 @@ export async function withProviderHarness(
     const member = entry.hosts[host]
     if (!member) throw new Error(`no ${entry.service} member on ${host}`)
     const h = await withTable(rows, host, [entry], member, undefined, {
+      // An explicit h.close() must also abort and drain the in-flight fetch.
+      beforeDispose: lifetime.close,
       cleanup,
       signal,
     })

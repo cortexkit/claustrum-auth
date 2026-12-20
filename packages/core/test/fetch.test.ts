@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
 import type { ClaustrumScopedAttempt } from '@cortexkit/common-auth/claustrum'
 import {
   createFetch,
@@ -609,7 +609,13 @@ test('failover fixture teardown aborts and drains a suspended fetch', async () =
   const started = Promise.withResolvers<() => Promise<void>>()
   const release = Promise.withResolvers<void>()
   let fetchError: unknown
+  const errorsAtDispose: unknown[] = []
   const work = withFailoverFixture(async (h, signal) => {
+    const dispose = h.hub.dispose.bind(h.hub)
+    spyOn(h.hub, 'dispose').mockImplementation(() => {
+      errorsAtDispose.push(fetchError)
+      return dispose()
+    })
     const fetch = createFetch({
       entry: fixtureEntries[0],
       placeholder,
@@ -640,6 +646,7 @@ test('failover fixture teardown aborts and drains a suspended fetch', async () =
   release.resolve()
   await Promise.all([closing, work])
   expect(fetchError).toMatchObject({ name: 'AbortError' })
+  expect(errorsAtDispose).toEqual([fetchError])
 })
 
 const replayBodies: [string, () => BodyInit][] = [
