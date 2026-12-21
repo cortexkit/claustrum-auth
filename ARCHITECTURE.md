@@ -37,7 +37,7 @@ Paths below are relative to the repository root.
 | Thalamus routing | `packages/core/src/routing.ts` | Asks routing which API key serves, its fixed refusal texts, and balance reports. |
 | Runtime | `packages/core/src/runtime.ts` | Builds the hub and its members from the table for one host. |
 | Activation | `packages/core/src/activation.ts` | The state machine for activating and releasing a provider. |
-| Menu, startup | `packages/core/src/menu.ts`, `startup.ts` | `/claustrum` text; startup errors with fixed labels only. |
+| Menu, startup | `packages/core/src/menu.ts`, `vault-wait.ts`, `startup.ts` | `/claustrum` text; the progress text and time limit while a command waits on the vault (OpenCode 2 and Pi); startup errors with fixed labels only. |
 | OpenCode 1 | `packages/opencode/src/v1/` | Config hook, per-provider fetch, `auth.json` placeholder, shadow check, `/claustrum use` and `release`. |
 | OpenCode 2 | `packages/opencode/src/v2/` | Vault login method per provider, common-auth installer adapter, handshake and frame hooks. |
 | Setup, state | `packages/opencode/src/setup.ts`, `setup-bin.ts`, `state-dir.ts` | The `claustrum-auth setup` command; where OpenCode state lives. |

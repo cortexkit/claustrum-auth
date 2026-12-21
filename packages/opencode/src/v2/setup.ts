@@ -14,6 +14,8 @@ import {
   type ServingConsumer,
   sharedCatalogTrust,
   unsavedRosterCause,
+  VaultCommands,
+  type VaultWaitClock,
   vaultMenuText,
 } from '@cortexkit/claustrum-auth-core'
 import {
@@ -76,6 +78,8 @@ export interface ServerDeps {
   ) => void
   /** Test seam; the published entry uses the process's shared check. */
   catalogTrust?: CatalogTrust
+  /** Test seam: the timers that limit how long `/claustrum` waits. */
+  waitClock?: VaultWaitClock
 }
 
 export type SetupContext = Pick<
@@ -128,8 +132,10 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
   const trust = deps.catalogTrust ?? sharedCatalogTrust()
   let closed = false
   const disposers: (() => void | Promise<void>)[] = []
+  const commands = new VaultCommands(deps.waitClock)
   const cleanup = async () => {
     closed = true
+    commands.stop()
     for (const dispose of disposers.splice(0).reverse()) {
       try {
         await dispose()
@@ -226,33 +232,52 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
         name: command.slice(1),
         description:
           'claustrum-auth plugin: status, accounts, refusals and reorder',
-        execute: async (input) => {
-          const built = await ready()
-          const text = await vaultMenuText(
-            {
-              authority: deps.authority,
-              hub: built.hub,
-              consumers: built.consumers,
-              latestRefusal,
-              providerStatus: async (provider) => {
-                const active = await ctx.integration.connection.active(provider)
-                const value =
-                  active?.type === 'credential'
-                    ? await ctx.integration.connection.resolve(active)
-                    : undefined
-                return value?.type === 'oauth' &&
-                  value.access === placeholderSecret(provider)
-                  ? 'owned'
-                  : 'available (select the vault login to activate)'
+        execute: (input) => {
+          const args = input.prompt.text
+            .trim()
+            .replace(/^\/claustrum(?:\s+|$)/u, '')
+          // One message at a time, so the result never lands above the
+          // progress text.
+          let posted: Promise<unknown> = Promise.resolve()
+          const show = async (text: string) => {
+            const earlier = posted.catch(() => {})
+            const post = earlier.then(() =>
+              ctx.session.synthetic({
+                sessionID: input.sessionID,
+                text,
+                delivery: input.delivery,
+                resume: false,
+              }),
+            )
+            posted = post
+            await post
+          }
+          return commands.run(args, show, async (wait) => {
+            const built = await wait.for(ready())
+            const text = await vaultMenuText(
+              {
+                authority: deps.authority,
+                hub: built.hub,
+                consumers: built.consumers,
+                latestRefusal,
+                providerStatus: async (provider) => {
+                  const active =
+                    await ctx.integration.connection.active(provider)
+                  const value =
+                    active?.type === 'credential'
+                      ? await ctx.integration.connection.resolve(active)
+                      : undefined
+                  return value?.type === 'oauth' &&
+                    value.access === placeholderSecret(provider)
+                    ? 'owned'
+                    : 'available (select the vault login to activate)'
+                },
+                wait,
               },
-            },
-            input.prompt.text.trim().replace(/^\/claustrum(?:\s+|$)/u, ''),
-          )
-          await ctx.session.synthetic({
-            sessionID: input.sessionID,
-            text,
-            delivery: input.delivery,
-            resume: false,
+              args,
+            )
+            wait.begin()
+            await show(text)
           })
         },
       })

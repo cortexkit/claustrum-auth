@@ -25,6 +25,9 @@ import {
   supportedProviders,
   transitionActivation,
   unsavedRosterCause,
+  VaultCommands,
+  type VaultWait,
+  type VaultWaitClock,
   vaultMenuText,
   waitForRosterDiscovery,
 } from '@cortexkit/claustrum-auth-core'
@@ -88,6 +91,8 @@ export interface PiExtensionOptions {
   table?: readonly ProviderEntry[]
   /** Test seam; the production entry uses the process's shared check. */
   catalogTrust?: CatalogTrust
+  /** Test seam: the timers that limit how long `/claustrum` waits. */
+  waitClock?: VaultWaitClock
 }
 
 type Authority = 'host' | 'vault' | 'local' | 'unreadable'
@@ -625,7 +630,7 @@ class PiRuntime {
     this.#timer.unref?.()
   }
 
-  async use(provider: string, ctx: ExtensionContext) {
+  async use(provider: string, ctx: ExtensionContext, wait: VaultWait) {
     const served = this.served.get(provider)
     if (!served) {
       ctx.ui.notify(
@@ -634,19 +639,24 @@ class PiRuntime {
       )
       return
     }
-    const authority = await this.#authority()
+    const authority = await wait.for(this.#authority())
     const vaultOn = authority === 'host' || authority === 'vault'
     // The refresh joins a discovery already in flight, such as the first one
     // after Pi starts, so the decision below waits for the vault's answer.
     const listed =
       vaultOn &&
-      (await this.#core.hub.refresh().then(
-        () => true,
-        () => false,
+      (await wait.for(
+        this.#core.hub.refresh().then(
+          () => true,
+          () => false,
+        ),
       ))
     const unsaved = listed
-      ? await unsavedRosterCause(this.#core, provider)
+      ? await wait.for(unsavedRosterCause(this.#core, provider))
       : undefined
+    // The vault has answered. What follows waits for the person or changes
+    // Pi's login, so it must not start late and must not be cut short.
+    wait.begin()
     if (unsaved !== undefined) {
       ctx.ui.notify(unsavedRosterText(provider, unsaved), 'error')
       return
@@ -721,10 +731,10 @@ class PiRuntime {
     ctx.ui.notify(exitFailedText(provider), 'error')
   }
 
-  async status(ctx: ExtensionContext, args = '') {
+  async status(ctx: ExtensionContext, wait: VaultWait, args = '') {
     // Report after any slot change already queued has finished.
-    await this.queue.run(async () => {})
-    const authority = await this.#authority()
+    await wait.for(this.queue.run(async () => {}))
+    const authority = await wait.for(this.#authority())
     const text = await vaultMenuText(
       {
         authority: async () => authority,
@@ -743,9 +753,11 @@ class PiRuntime {
             : 0
           return `${served.state.status}, ${count} vault account(s)${served.state.released ? ', released' : ''}${hidden ? `, ${hidden} model(s) hidden` : ''}`
         },
+        wait,
       },
       args,
     )
+    wait.begin()
     ctx.ui.notify(
       [
         `claustrum-auth: vault mode ${authority === 'host' || authority === 'vault' ? 'on' : authority === 'local' ? 'off' : 'unreadable'}`,
@@ -868,6 +880,7 @@ async function startRuntime(
 
 export function createPiExtension(options: PiExtensionOptions) {
   return function claustrumAuth(pi: ExtensionAPI): void {
+    const commands = new VaultCommands(options.waitClock)
     let runtime: Promise<PiRuntime | undefined> | undefined
     let latest: ExtensionContext | undefined
     let startupFailure: string | undefined
@@ -881,6 +894,7 @@ export function createPiExtension(options: PiExtensionOptions) {
       ;(await runtime)?.setContext(ctx)
     })
     pi.on('session_shutdown', async () => {
+      commands.stop()
       const current = await runtime
       runtime = undefined
       startupFailure = undefined
@@ -888,23 +902,33 @@ export function createPiExtension(options: PiExtensionOptions) {
     })
     pi.registerCommand(command.slice(1), {
       description: 'Serve Pi providers with keys from the Claustrum vault',
-      handler: async (args, ctx) => {
+      handler: (args, ctx) => {
         latest = ctx
-        const current = await runtime
-        if (!current) {
-          ctx.ui.notify(
-            startupFailure ?? 'claustrum-auth is not running in this session.',
-            'error',
-          )
-          return
-        }
-        current.setContext(latest)
-        const [verb, provider, ...rest] = args.trim().split(/\s+/)
-        if (verb === 'use' && provider && !rest.length)
-          await current.use(provider, ctx)
-        else if (verb === 'release' && provider && !rest.length)
-          await current.release(provider, ctx)
-        else await current.status(ctx, args)
+        return commands.run(
+          args,
+          (text, level) => ctx.ui.notify(text, level),
+          async (wait) => {
+            // A session that is still starting reads the vault enrollment.
+            const current = await wait.for(Promise.resolve(runtime))
+            if (!current) {
+              ctx.ui.notify(
+                startupFailure ??
+                  'claustrum-auth is not running in this session.',
+                'error',
+              )
+              return
+            }
+            current.setContext(latest ?? ctx)
+            const [verb, provider, ...rest] = args.trim().split(/\s+/)
+            if (verb === 'use' && provider && !rest.length)
+              await current.use(provider, ctx, wait)
+            else if (verb === 'release' && provider && !rest.length) {
+              // Releasing asks the vault nothing, so it has no limit from here.
+              wait.begin()
+              await current.release(provider, ctx)
+            } else await current.status(ctx, wait, args)
+          },
+        )
       },
     })
   }

@@ -2,23 +2,20 @@ import { onTestFinished } from 'bun:test'
 import { firstRosterClock } from '../src/first-roster.ts'
 import type { harness } from './fakes.ts'
 
-export function fakeFirstRosterClock() {
-  const original = firstRosterClock.schedule
+/** Timers that run only when a test advances them. */
+export function fakeTimers() {
   let now = 0
   const scheduled = Promise.withResolvers<void>()
   const timers = new Map<object, { at: number; run: () => void }>()
-  firstRosterClock.schedule = (run, ms) => {
-    const key = {}
-    timers.set(key, { at: now + ms, run })
-    scheduled.resolve()
-    return () => {
-      timers.delete(key)
-    }
-  }
-  onTestFinished(() => {
-    firstRosterClock.schedule = original
-  })
   return {
+    schedule(run: () => void, ms: number) {
+      const key = {}
+      timers.set(key, { at: now + ms, run })
+      scheduled.resolve()
+      return () => {
+        timers.delete(key)
+      }
+    },
     scheduled: scheduled.promise,
     pending: () => timers.size,
     advance(ms: number) {
@@ -30,6 +27,16 @@ export function fakeFirstRosterClock() {
       }
     },
   }
+}
+
+export function fakeFirstRosterClock() {
+  const original = firstRosterClock.schedule
+  const timers = fakeTimers()
+  firstRosterClock.schedule = timers.schedule
+  onTestFinished(() => {
+    firstRosterClock.schedule = original
+  })
+  return timers
 }
 
 export async function gateFirstDiscovery(

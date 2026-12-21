@@ -14,6 +14,11 @@ There are no local account-writing actions, quota display or interactive
 terminal user interface. Use the vault to manage credentials; use this menu to
 inspect routing and host ownership.
 
+On OpenCode 2 and Pi, a command still waiting for the vault after about a
+second says that it is checking the vault. After about 20 seconds it stops,
+changes nothing and asks you to run it again; the vault is still being read in
+the background, so the next try is usually quick.
+
 `Watch` is the discovery state, not vault reachability: `watching` means a
 watch is open, `polling` means no watch is open yet, and `fallback` means a
 watch is unavailable and discovery is polling instead. The `Outage receipts`

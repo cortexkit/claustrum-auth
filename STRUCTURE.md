@@ -24,7 +24,7 @@ Each package keeps its tests in its own `test/`. `bunfig.toml` preloads `test/pr
 - `limits.ts`, `balance.ts`: the shared limit policy as adopted here, and the empty-balance 402 rules.
 - `runtime.ts`: `createCore`, the hub and its members for one host. The public entry fixes the shipped table; only the test entry supplies fixture services.
 - `activation.ts`: the activation and release state machine and the slot queue.
-- `menu.ts`, `names.ts`, `startup.ts`, `host.ts`: `/claustrum` text, plugin and enrollment names, safe startup errors, the hosted-mode check.
+- `menu.ts`, `vault-wait.ts`, `names.ts`, `startup.ts`, `host.ts`: `/claustrum` text, its progress text and time limit while waiting on the vault, plugin and enrollment names, safe startup errors, the hosted-mode check.
 
 ## `packages/opencode/src`
 

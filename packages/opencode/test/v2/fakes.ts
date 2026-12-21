@@ -300,6 +300,10 @@ export async function startServer(
     fetchHeaderKey?: ServerDeps['fetchHeaderKey']
     observe?: ServerDeps['observe']
     catalogTrust?: ServerDeps['catalogTrust']
+    waitClock?: ServerDeps['waitClock']
+    /** Holds the vault's list, or the account-mode read, until it resolves. */
+    beforeList?: () => Promise<void>
+    beforeAuthority?: () => Promise<void>
     beforeDispose?: () => Promise<unknown>
     /**
      * Receives a mark as each setup phase ends, for a test's phase clock. The
@@ -371,6 +375,7 @@ export async function startServer(
   const client: ClaustrumScopedClient = {
     async listScoped() {
       vault.lists++
+      await options.beforeList?.()
       if (vault.offline) throw unreachable()
       return {
         rows: vault.rows,
@@ -434,7 +439,11 @@ export async function startServer(
             hostEnrollmentPaths({ stateDir: dir, host: 'opencode' }),
             'claustrum-auth-opencode',
           )
-      : async () => vault.mode,
+      : async () => {
+          await options.beforeAuthority?.()
+          return vault.mode
+        },
+    waitClock: options.waitClock,
     createCore: (facts) => {
       core = createTestCore(
         {
@@ -456,12 +465,13 @@ export async function startServer(
     onError: (error) => errors.push(error),
   }
   const dispose = await setupServer(host.ctx, deps)
-  closeServer = async () => {
+  const stop = async () => {
     host.dispose()
     await dispose()
   }
+  closeServer = stop
   options.clock?.mark('plugin setup')
-  return { host, vault, errors, dir, lastCore: () => core, relay }
+  return { host, vault, errors, dir, lastCore: () => core, relay, stop }
 }
 
 let sessions = 0

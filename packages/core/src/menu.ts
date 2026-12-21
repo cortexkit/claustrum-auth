@@ -10,6 +10,7 @@ import {
   VAULT_HOST_STATUS,
 } from '@cortexkit/common-auth/claustrum'
 import { command } from './names.js'
+import { unlimitedVaultWait, type VaultWait } from './vault-wait.js'
 
 export type MenuConsumer = Pick<ClaustrumConsumer, 'snapshot' | 'reorder'>
 export type MenuHub = Pick<
@@ -23,6 +24,8 @@ export interface VaultMenuOptions {
   consumers: ReadonlyMap<string, MenuConsumer>
   providerStatus(provider: string): string | Promise<string>
   latestRefusal?: ReadonlyMap<string, string>
+  /** Limits how long the text waits on the vault; without it, no limit. */
+  wait?: VaultWait
 }
 
 export const menuUsage = `${command} [status | accounts | refusals | reorder <provider> <route-id> ...]`
@@ -32,8 +35,11 @@ export async function vaultMenuText(
   options: VaultMenuOptions,
   args = '',
 ): Promise<string> {
+  const wait = options.wait ?? unlimitedVaultWait
   // Re-read authority even for account lists and refused reorder requests.
-  const authority = await options.authority().catch(() => 'unreadable' as const)
+  const authority = await wait.for(
+    options.authority().catch(() => 'unreadable' as const),
+  )
   const vaultOn = authority === 'host' || authority === 'vault'
   const [verb = '', provider, ...ids] = args.trim().split(/\s+/u)
   if (verb === 'reorder') {
@@ -41,6 +47,9 @@ export async function vaultMenuText(
       return 'claustrum-auth: vault mode is off or unreadable; no order was changed.'
     const consumer = provider && options.consumers.get(provider)
     if (!consumer || !ids.length) return menuUsage
+    // Changing the order is the command's own work: it never starts after the
+    // limit has passed, and the limit never interrupts it.
+    wait.begin()
     try {
       const result = await consumer.reorder(ids)
       return `claustrum-auth: ${provider} order ${result.outcome}.`
@@ -56,16 +65,16 @@ export async function vaultMenuText(
     : authority === 'local'
       ? 'off'
       : 'unreadable'
-  if (vaultOn) {
-    try {
-      await options.hub.refresh()
-    } catch (error) {
-      reachability =
-        classifyVaultFailure(error) === 'unreachable'
-          ? 'unreachable'
-          : 'refused'
-    }
-  }
+  if (vaultOn)
+    reachability = await wait.for(
+      options.hub.refresh().then(
+        () => 'reachable',
+        (error) =>
+          classifyVaultFailure(error) === 'unreachable'
+            ? 'unreachable'
+            : 'refused',
+      ),
+    )
   const status: string[] = []
   if (!verb || verb === 'status') {
     const outage = options.hub.keptReceiptState()
@@ -76,12 +85,11 @@ export async function vaultMenuText(
       `Outage receipts: ${outage.active ? 'active' : 'none'}`,
     )
     for (const provider of options.consumers.keys()) {
-      let state: string
-      try {
-        state = await options.providerStatus(provider)
-      } catch {
-        state = 'unreadable'
-      }
+      const state = await wait.for(
+        (async () => options.providerStatus(provider))().catch(
+          () => 'unreadable',
+        ),
+      )
       status.push(`${provider}: ${state}`)
       const refusal = options.latestRefusal?.get(provider)
       if (refusal) status.push(`  Latest request refusal: ${refusal}`)
