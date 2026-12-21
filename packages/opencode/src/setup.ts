@@ -122,10 +122,7 @@ export async function runClaustrumSetup(
       if (context.mode !== 'claustrum') throw new Error(vaultOnlyMessage)
       if (host === 'opencode') {
         await opencodeStateDir(env, home)
-        if (
-          env.OPENCODE_CLAUSTRUM_AUTH_STATE_DIR?.trim() &&
-          argv.includes('--enroll-only')
-        )
+        if (env.OPENCODE_CLAUSTRUM_AUTH_STATE_DIR?.trim() && context.enrollOnly)
           print(`State directory: ${states.opencode}`)
       }
     },

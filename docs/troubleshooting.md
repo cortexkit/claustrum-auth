@@ -10,8 +10,8 @@ and refusal views are more useful than copying credential material.
 
 ## Setup or activation did not take effect
 
-- Quit the hosts before running setup. Use `--dry-run` to inspect the plan and
-  `--help` to see accepted flags.
+- Quit the hosts before running setup unless using `--enroll-only`. Use
+  `--dry-run` to inspect the plan and `--help` to see accepted flags.
 - `This plugin serves vault keys only.` means setup received
   `--no-claustrum` or `--login`. Remove the flag; the plugin has no local-login
   mode.
