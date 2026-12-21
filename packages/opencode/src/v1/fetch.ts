@@ -1,8 +1,10 @@
 import {
   type AccountLimits,
+  type CatalogTrust,
   type CoreFetch,
   createFetch,
   hasVaultRoutingAccessor,
+  isCatalogTrustRefusal,
   type ProviderEntry,
   type ServingConsumer,
 } from '@cortexkit/claustrum-auth-core'
@@ -49,6 +51,7 @@ export interface ProviderFetchOptions {
   // reports the outage instead of an empty roster.
   discover?: () => Promise<'off' | 'unreachable' | 'listed'>
   onRefusal?: (code: string) => void
+  catalogTrust?: CatalogTrust
 }
 
 // The `provider.<P>.options.fetch` the config hook installs. Classification,
@@ -104,6 +107,7 @@ export function providerFetch(options: ProviderFetchOptions): CoreFetch {
       consumer: options.consumer,
       rateLimitMarks,
       limits: options.limits,
+      catalogTrust: options.catalogTrust,
       routing: {
         sessionId: headers.get('session-id') ?? undefined,
         provider: options.provider,
@@ -133,6 +137,8 @@ export function providerFetch(options: ProviderFetchOptions): CoreFetch {
     try {
       return await core(input, init)
     } catch (error) {
+      if (isCatalogTrustRefusal(error))
+        throw new ClaustrumRefusal('catalog-trust', error.message)
       if (
         error instanceof Error &&
         error.name === 'ClaustrumAuthError' &&

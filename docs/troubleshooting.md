@@ -57,6 +57,21 @@ limits.
 The wording differs by host. These examples use concrete provider ids; the
 message substitutes the provider, header or allowed origins for the request.
 
+### The model list is no longer trusted
+
+This happens only in agents started by Thalamus, which names the model list the
+agent was started with. When that list is withdrawn or replaced, every host
+stops sending model requests, with your own key too:
+
+> The model list this agent was started with is no longer trusted, so nothing was sent. Start the agent again to use the current list.
+
+When the plugin can't read the list's state, it reports:
+
+> The model list for this agent can't be checked, so nothing was sent.
+
+Both are final; the host does not retry them. The plugin logs one line when the
+reason changes. Hosts started without Thalamus never run this check.
+
 ### Wrong origin or credential placement
 
 On OpenCode 1, a changed base URL can produce:

@@ -21,6 +21,7 @@ import { mkdtemp } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { CATALOG_TRUST_REFUSED_MESSAGE } from '@cortexkit/common-auth/catalog-trust'
 import {
   enrollmentAuthority,
   hostEnrollmentPaths,
@@ -629,6 +630,57 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
       )
     })
   }
+  test('a model list withdrawn between turns ends the next HTTP and WebSocket turns with the fixed text and sends nothing', async () => {
+    let trustFile = ''
+    const writeTrust = (state: 'verified' | 'withdrawn') =>
+      writeFileSync(
+        trustFile,
+        JSON.stringify({
+          format: 'cortexkit-catalog-trust/v1',
+          state,
+          id: 'launch-list',
+        }),
+      )
+    await scenario(
+      [
+        { id: 'a1', providerIds: ['fixture-a'] },
+        { id: 'x1', providerIds: ['xai'] },
+      ],
+      async (run) => {
+        expect((await run.login('fixture-a')).exit).toBe(0)
+        expect((await run.login('xai')).exit).toBe(0)
+        expect((await run.turn('fixture-a')).exit).toBe(0)
+        expect(run.mock.records.length).toBeGreaterThan(0)
+        writeTrust('withdrawn')
+        // The plugin may reuse its last read of the file for one second. The
+        // first turn's title request can also still be on its way until then.
+        await Bun.sleep(1_500)
+        const sent = run.mock.records.length
+        const reads = run.vault.reads.length
+        for (const provider of ['fixture-a', 'xai']) {
+          const refused = await run.turn(provider, { continue: true })
+          expect(refused.output).toContain(CATALOG_TRUST_REFUSED_MESSAGE)
+        }
+        expect(run.mock.records).toHaveLength(sent)
+        expect(run.vault.reads).toHaveLength(reads)
+        // OpenCode 2.6.6 ends these turns without asking its retry hook.
+        // Should it ask, no answer may grant a retry.
+        expect(
+          run
+            .events('host-retry')
+            .filter((event) => (event.decision as { retry: boolean }).retry),
+        ).toEqual([])
+      },
+      {
+        beforeStart: async (run) => {
+          trustFile = path.join(run.root, 'trust.json')
+          writeTrust('verified')
+          run.env.CORTEXKIT_MODEL_FACTS_TRUST = trustFile
+          run.env.CORTEXKIT_MODEL_FACTS_TRUST_ID = 'launch-list'
+        },
+      },
+    )
+  })
   test('billing: a real vault-served HTTP turn reports completed provider usage', async () => {
     await scenario(
       [{ id: 'apikey:cerebras', providerIds: ['cerebras'] }],

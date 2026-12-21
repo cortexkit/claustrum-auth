@@ -299,6 +299,7 @@ export async function startServer(
     now?: () => number
     fetchHeaderKey?: ServerDeps['fetchHeaderKey']
     observe?: ServerDeps['observe']
+    catalogTrust?: ServerDeps['catalogTrust']
     beforeDispose?: () => Promise<unknown>
     /**
      * Receives a mark as each setup phase ends, for a test's phase clock. The
@@ -425,6 +426,7 @@ export async function startServer(
     now: options.now,
     fetchHeaderKey: options.fetchHeaderKey,
     observe: options.observe,
+    catalogTrust: options.catalogTrust,
     table: options.table ?? table,
     authority: options.hosted
       ? () =>

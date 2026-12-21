@@ -10,6 +10,7 @@ import {
 } from '@cortexkit/common-auth/limits'
 import { hasBalanceRule } from './balance.js'
 import { type BillingAttempt, observeBillingResponse } from './billing.js'
+import { type CatalogTrust, sharedCatalogTrust } from './catalog-trust.js'
 import { waitForFirstRoster } from './first-roster.js'
 import { limitFromReply, limitRefusal } from './limits.js'
 import {
@@ -48,6 +49,8 @@ export interface FetchOptions extends ServingOptions {
     modelId: string
     step?: 'main'
   }
+  // Tests pass their own; every host serves with the process's shared check.
+  catalogTrust?: CatalogTrust
 }
 
 async function bufferBody(request: Request): Promise<Uint8Array | undefined> {
@@ -90,7 +93,11 @@ export function createFetch(options: FetchOptions): CoreFetch {
   const host = options.host ?? 'opencode1'
   const rateLimitMarks = options.rateLimitMarks ?? new Map<string, number>()
   const localMarks = new Map<string, LimitMark>()
+  const trust = options.catalogTrust ?? sharedCatalogTrust()
   return async (input, init) => {
+    // Before everything else, and for requests with the user's own key too: a
+    // blocked request asks routing nothing and reads no credential.
+    if (trust.enabled) await trust.assertTrusted()
     const url = new URL(input instanceof Request ? input.url : input)
     const headers = new Headers(
       init?.headers ?? (input instanceof Request ? input.headers : undefined),
@@ -227,6 +234,9 @@ export function createFetch(options: FetchOptions): CoreFetch {
             ? ownDecision.account.accountId
             : rows.find((row) => row.admitted && row.placementEligible)?.account
                 .accountId
+        // Another account's turn is a new model request, so it is checked
+        // before routing is asked for that account.
+        if (pending && trust.enabled) await trust.assertTrusted()
         const routed = await selectRoutedKey(
           options.consumer,
           options.routing?.provider ?? options.entry.service,
@@ -312,6 +322,9 @@ export function createFetch(options: FetchOptions): CoreFetch {
               credentials: template.credentials,
               cache: template.cache,
             })
+            // A 401 or a redirect sends again from here, and routing can hold
+            // a request for minutes, so the last word is right before the send.
+            if (trust.enabled) await trust.assertTrusted()
             let billing: BillingAttempt | undefined
             try {
               sentAt = now()

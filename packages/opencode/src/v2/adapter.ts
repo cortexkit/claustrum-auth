@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import {
   type AccountLimits,
   BillingAttempt,
+  type CatalogTrust,
   ClaustrumAuthError,
   checkHandshakeOrigin,
   checkRoutedModelRetired,
@@ -9,6 +10,7 @@ import {
   hasBillingAccessor,
   hasVaultRoutingAccessor,
   isBalanceFailure,
+  isCatalogTrustRefusal,
   isLocalLimitRefusal,
   type LimitObservation,
   limitFromReply,
@@ -25,6 +27,7 @@ import {
   type ServingConsumer,
   selectRoutedKey,
   servingCallbacks,
+  sharedCatalogTrust,
 } from '@cortexkit/claustrum-auth-core'
 import type {
   ClaustrumScopedAttempt,
@@ -299,6 +302,8 @@ export interface VaultAdapterOptions {
    * account can say that vault mode is off instead.
    */
   authority?: () => Promise<'host' | 'vault' | 'local' | 'unreadable'>
+  /** Test seam; the published entry uses the process's shared check. */
+  catalogTrust?: CatalogTrust
 }
 
 async function rebuild(request: Request, url: URL, headers: Headers) {
@@ -325,6 +330,7 @@ export function createVaultAdapter(
   options: VaultAdapterOptions,
 ): Adapter & { dispose(): void } {
   const now = options.now ?? Date.now
+  const trust = options.catalogTrust ?? sharedCatalogTrust()
   const localCauses = new Map<
     string,
     { until: number; cause?: 'rate-limit' | 'payment-balance' }
@@ -405,6 +411,18 @@ export function createVaultAdapter(
     async chooseAccount(input) {
       const { signal } = input
       signal?.throwIfAborted()
+      // A new request was checked by the plugin's transport hooks before this
+      // call. The host's retry hook asks here first, so check it too: choosing
+      // nothing asks routing nothing and leaves the retry to the host, whose
+      // next request the transport hooks then refuse with the fixed text.
+      if (trust.enabled && input.phase === 'retry') {
+        try {
+          await trust.assertTrusted()
+        } catch (error) {
+          if (isCatalogTrustRefusal(error)) return undefined
+          throw error
+        }
+      }
       if (hasBillingAccessor() && input.hostAttempt !== undefined) {
         billingAttempts ??= new Map()
         billingAttempts.set(
@@ -590,6 +608,9 @@ export function createVaultAdapter(
       // The handshake URL has no account segment the plugin could fill.
       if (options.entry.class !== 'A')
         throw refuse(new ClaustrumAuthError('placement-refused'))
+      // Routing can hold a request for minutes after the first check, so
+      // check again before the vault is read.
+      if (trust.enabled) await trust.assertTrusted()
       const consumer = await options.consumer(signal)
       signal?.throwIfAborted()
       if (!consumer) throw new Error(noAccountText(options.provider))
@@ -667,6 +688,9 @@ export function createVaultAdapter(
       signal = request.signal,
     }) {
       const holder = attempt.data
+      // Routing can hold a request for minutes after the first check, so
+      // check again before the vault is read.
+      if (trust.enabled) await trust.assertTrusted()
       const consumer = await options.consumer(signal)
       if (!consumer) throw new Error(noAccountText(options.provider))
       // Only the chosen account may serve this attempt, so routing inside the

@@ -4,6 +4,7 @@ import {
   type ActivationEvent,
   type ActivationState,
   BillingAttempt,
+  type CatalogTrust,
   ClaustrumAuthError,
   type CoreFetch,
   type CoreOptions,
@@ -13,9 +14,11 @@ import {
   createFetch,
   hasBillingAccessor,
   initialActivation,
+  isCatalogTrustRefusal,
   type ProviderEntry,
   piEnrollment,
   SlotQueue,
+  sharedCatalogTrust,
   startupRefusal,
   startupStep,
   startupSync,
@@ -83,6 +86,8 @@ export interface PiExtensionOptions {
    * Pi itself (`mirror`); the production entry serves the shipped table.
    */
   table?: readonly ProviderEntry[]
+  /** Test seam; the production entry uses the process's shared check. */
+  catalogTrust?: CatalogTrust
 }
 
 type Authority = 'host' | 'vault' | 'local' | 'unreadable'
@@ -112,8 +117,11 @@ export const placeholderKey = (provider: string) =>
 // A refusal is answered with a local response rather than a thrown error, so
 // pi-ai shows its fixed text and neither the OpenAI SDK nor Pi retries it as a
 // connection failure.
-function refusalResponse(served: Served, code: string) {
-  const message = refusalText(code, served.provider, served.entry)
+function refusalResponse(
+  served: Served,
+  code: string,
+  message = refusalText(code, served.provider, served.entry),
+) {
   return Response.json(
     { error: { message, type: 'claustrum_auth_refused', code } },
     { status: 400, headers: { 'x-claustrum-auth-refusal': code } },
@@ -181,6 +189,7 @@ class PiRuntime {
   #core: ClaustrumCore
   #flags: FlagStore
   #authority: () => Promise<Authority>
+  #trust: CatalogTrust
   #notLocal = false
   #syncing = false
   #modelsReadiness: 'pending' | 'ready' | 'retry' | undefined
@@ -193,12 +202,14 @@ class PiRuntime {
     core: ClaustrumCore,
     flags: FlagStore,
     authority: () => Promise<Authority>,
+    trust: CatalogTrust,
   ) {
     this.#pi = pi
     this.#ctx = ctx
     this.#core = core
     this.#flags = flags
     this.#authority = authority
+    this.#trust = trust
   }
 
   setContext(ctx: ExtensionContext) {
@@ -374,8 +385,18 @@ class PiRuntime {
   ): AssistantMessageEventStream {
     // Only the plugin's own placeholder is owned. A user's key, an env key or a
     // runtime override goes to pi-ai exactly as Pi resolved it.
-    if (options?.apiKey !== served.placeholder)
-      return streamSimple(model, context, options)
+    if (options?.apiKey !== served.placeholder) {
+      if (!this.#trust.enabled) return streamSimple(model, context, options)
+      // The model list's trust covers these requests too. Checking in fetch
+      // also covers each retry the provider's SDK makes.
+      const inner = options?.fetch ?? globalThis.fetch
+      const checked: CoreFetch = async (input, init) =>
+        (await this.#untrusted(served)) ?? inner(input, init)
+      return streamSimple(model, context, {
+        ...options,
+        fetch: checked as typeof fetch,
+      })
+    }
     const sessionId =
       options.sessionId ?? this.#ctx.sessionManager?.getSessionId()
     const routing: Parameters<typeof createFetch>[0]['routing'] = {
@@ -428,6 +449,17 @@ class PiRuntime {
     return stream
   }
 
+  // The answer to a request the model list's trust check blocks, if it does.
+  async #untrusted(served: Served) {
+    try {
+      await this.#trust.assertTrusted()
+      return undefined
+    } catch (error) {
+      if (!isCatalogTrustRefusal(error)) throw error
+      return refusalResponse(served, 'catalog-trust', error.message)
+    }
+  }
+
   ownedFetch(
     served: Served,
     inner: CoreFetch,
@@ -444,8 +476,13 @@ class PiRuntime {
       limits: () => this.#core.limits(served.provider),
       billing,
       routing,
+      catalogTrust: this.#trust,
     })
     return async (input, init) => {
+      if (this.#trust.enabled) {
+        const refusal = await this.#untrusted(served)
+        if (refusal) return refusal
+      }
       try {
         const { url, headers } = requestParts(input, init)
         if (
@@ -460,6 +497,8 @@ class PiRuntime {
         // must not spend a second request-path deadline before entering it.
         return await serve(input, init)
       } catch (error) {
+        if (isCatalogTrustRefusal(error))
+          return refusalResponse(served, 'catalog-trust', error.message)
         const code = refusalCode(error)
         if (code === 'placement-refused' || code === 'origin-refused')
           this.#latestRefusal.set(served.provider, code)
@@ -785,7 +824,14 @@ async function startRuntime(
   )
   const flags = new FlagStore(stateDir)
   await flags.load()
-  const runtime = new PiRuntime(pi, ctx, core, flags, authority)
+  const runtime = new PiRuntime(
+    pi,
+    ctx,
+    core,
+    flags,
+    authority,
+    options.catalogTrust ?? sharedCatalogTrust(),
+  )
   const authPath = path.join(agentDir, 'auth.json')
   for (const entry of core.entries) {
     const provider = entry.hosts.pi as string

@@ -1,4 +1,5 @@
 import {
+  type CatalogTrust,
   type CoreLimits,
   type CoreOptions,
   command,
@@ -57,6 +58,8 @@ export interface OpenCode1PluginOptions {
   isCustodyActive?: () => Promise<boolean>
   authApi?: (input: PluginInput) => AuthApi
   platform?: NodeJS.Platform
+  // Test seam; the published entry uses the process's shared check.
+  catalogTrust?: CatalogTrust
 }
 
 export const commandName = command.slice(1)
@@ -297,6 +300,7 @@ export async function opencode1Hosts(
           platform: options.platform,
           discover,
           onRefusal: (code) => latestRefusal.set(provider, code),
+          catalogTrust: options.catalogTrust,
         })
       }
     },

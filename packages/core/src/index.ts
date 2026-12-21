@@ -15,6 +15,13 @@ export {
   hasBillingAccessor,
   observeBillingResponse,
 } from './billing.js'
+export type { CatalogTrust, CatalogTrustOptions } from './catalog-trust.js'
+export {
+  createCatalogTrust,
+  isCatalogTrustRefusal,
+  isCatalogTrustText,
+  sharedCatalogTrust,
+} from './catalog-trust.js'
 export type { CoreFetch, FetchOptions } from './fetch.js'
 export { createFetch, maxBodyBytes } from './fetch.js'
 export { waitForRosterDiscovery } from './first-roster.js'

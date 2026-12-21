@@ -1,8 +1,10 @@
 import {
+  type CatalogTrust,
   ClaustrumAuthError,
   type CoreLimits,
   command,
   type HostFacts,
+  isCatalogTrustText,
   type MenuConsumer,
   type MenuHub,
   type ProviderEntry,
@@ -10,6 +12,7 @@ import {
   redactError,
   reservedProviders,
   type ServingConsumer,
+  sharedCatalogTrust,
   unsavedRosterCause,
   vaultMenuText,
 } from '@cortexkit/claustrum-auth-core'
@@ -71,6 +74,8 @@ export interface ServerDeps {
     provider: string,
     installation: OpenCode2AuthInstallation<never, VaultAttempt>,
   ) => void
+  /** Test seam; the published entry uses the process's shared check. */
+  catalogTrust?: CatalogTrust
 }
 
 export type SetupContext = Pick<
@@ -120,6 +125,7 @@ async function catalogFacts(
  */
 export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
   const now = deps.now ?? Date.now
+  const trust = deps.catalogTrust ?? sharedCatalogTrust()
   let closed = false
   const disposers: (() => void | Promise<void>)[] = []
   const cleanup = async () => {
@@ -282,6 +288,7 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
         onRefusal: (code) => latestRefusal.set(provider, code),
         handshakes,
         authority: deps.authority,
+        catalogTrust: trust,
       })
       disposers.push(() => adapter.dispose())
       const scoped = { providerID: provider }
@@ -307,12 +314,14 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
         return new ClaustrumAuthError('placement-refused')
       }
       // Registered before the installer, whose hooks the host runs after
-      // these: an owned handshake's origin is checked here, before any
-      // account is chosen or the vault read; an HTTP request of the same
+      // these: the model list's trust is checked first, for requests with the
+      // user's own key too; an owned handshake's origin is checked here, before
+      // any account is chosen or the vault read; an HTTP request of the same
       // session clears what an earlier handshake left behind.
       const handshakeHook = await ctx.session.hook(
         'experimental.ws.handshake',
-        (draft) => {
+        async (draft) => {
+          if (trust.enabled) await trust.assertTrusted()
           const refusal = checkOwnedHandshake(
             handshakes,
             entry,
@@ -329,8 +338,9 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
       disposers.push(() => handshakeHook.dispose())
       const requestHook = await ctx.session.hook(
         'http.request',
-        (draft) => {
+        async (draft) => {
           handshakes.pending.delete(socketKey(draft.sessionID, draft.kind))
+          if (trust.enabled) await trust.assertTrusted()
           if (keyHeader && credential(draft.request.headers) === placeholder) {
             // Older hosts cannot accept a response in this hook. Refuse
             // before the installer reads a key the host might redirect.
@@ -341,6 +351,15 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
         scoped,
       )
       disposers.push(() => requestHook.dispose())
+      if (trust.enabled) {
+        // An open socket carries later model requests as frames.
+        const sendHook = await ctx.session.hook(
+          'experimental.ws.send',
+          () => trust.assertTrusted(),
+          scoped,
+        )
+        disposers.push(() => sendHook.dispose())
+      }
       const installation = await installOpenCode2Auth<never, VaultAttempt>(
         ctx,
         adapter,
@@ -355,6 +374,22 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
         },
       )
       disposers.push(() => installation.dispose())
+      if (trust.enabled) {
+        // OpenCode 2.6.6 ends a turn whose transport hook throws without asking
+        // for a retry. A host that does ask gets a final no. This runs after
+        // the installer, which never saw the refused request and would judge
+        // the retry by an earlier one. The hook is given only the error's
+        // text, so the fixed text identifies the refusal.
+        const retryHook = await ctx.session.hook(
+          'retry',
+          (draft) => {
+            if (isCatalogTrustText(draft.error.message))
+              draft.decision = { retry: false }
+          },
+          scoped,
+        )
+        disposers.push(() => retryHook.dispose())
+      }
       if (keyHeader) {
         const send = await ctx.session.hook(
           'http.request',
