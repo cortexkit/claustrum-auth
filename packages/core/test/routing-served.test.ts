@@ -106,13 +106,10 @@ for (const host of ['opencode1', 'pi'] as const) {
     ])
   })
 
-  test(`routing ${host}: a cut or failed SSE reply never reports served`, async () => {
-    for (const ending of [
-      'cancel',
-      'eof',
-      'error',
-      'protocol-error',
-    ] as const) {
+  // One vault fixture per test: its private files take most of a second each
+  // on a slow Windows disk.
+  for (const ending of ['cancel', 'eof', 'error', 'protocol-error'] as const)
+    test(`routing ${host}: a cut or failed SSE reply never reports served (${ending})`, async () => {
       const h = await harness([row('key', { accountId: undefined })], host)
       const { reports } = routing(async () => ({ account_id: 'key' }))
       let source!: ReadableStreamDefaultController<Uint8Array>
@@ -162,15 +159,17 @@ for (const host of ['opencode1', 'pi'] as const) {
         while (!(await reader.read()).done) {}
       }
       expect(reports).toEqual([])
-    }
-  })
+    })
 
-  test(`routing ${host}: cancellation after a terminal marker reports served once`, async () => {
-    for (const terminal of [
-      '[DONE]',
-      '{"choices":[{"finish_reason":"stop"}]}',
+  for (const [name, terminal] of [
+    ['[DONE]', '[DONE]'],
+    ['finish_reason', '{"choices":[{"finish_reason":"stop"}]}'],
+    [
+      'response.completed',
       '{"type":"response.completed","response":{"id":"reply"}}',
-    ]) {
+    ],
+  ])
+    test(`routing ${host}: cancellation after a terminal marker reports served once (${name})`, async () => {
       const h = await harness([row('key', { accountId: undefined })], host)
       const { calls, reports } = routing(async () => ({ account_id: 'key' }))
       const serve = createFetch({
@@ -213,12 +212,11 @@ for (const host of ['opencode1', 'pi'] as const) {
           headers: {},
         },
       ])
-    }
-  })
+    })
 
-  test(`routing ${host}: non-2xx replies never report served and balance refusals are unchanged`, async () => {
-    const now = Date.UTC(2026, 0, 1)
-    for (const status of [400, 401, 402, 403, 429, 500]) {
+  for (const status of [400, 401, 402, 403, 429, 500])
+    test(`routing ${host}: a non-2xx reply never reports served and balance refusals are unchanged (HTTP ${status})`, async () => {
+      const now = Date.UTC(2026, 0, 1)
       const h = await harness([row('key', { accountId: undefined })], host)
       const { calls, reports } = routing(async () => ({ account_id: 'key' }))
       const serve = createFetch({
@@ -262,8 +260,7 @@ for (const host of ['opencode1', 'pi'] as const) {
               ]
             : [],
       )
-    }
-  })
+    })
 
   for (const subscription of [false, true]) {
     const scenario = subscription ? 'subscription rows' : 'an absent accessor'
