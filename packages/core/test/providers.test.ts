@@ -19,13 +19,7 @@ import {
   supportedProviders,
   tableByService,
 } from '../test-entry.ts'
-import {
-  bearer,
-  liveHarness,
-  placeholder,
-  row,
-  withProviderHarness,
-} from './fakes.ts'
+import { bearer, placeholder, row, withProviderHarness } from './fakes.ts'
 import { withTestTiming } from './phase-timing.ts'
 
 type Outcome =
@@ -317,52 +311,53 @@ test.each(hosts)(
       classifyRow(facts(item), publishedFacts(host, ['ollama-cloud'])),
     ).toEqual(item.expected(host))
     if (host === 'pi') return
-    const h = await liveHarness(
-      [
-        row(item.credential, {
-          providerIds: item.providerIds,
-          categories: item.categories,
-        }),
-      ],
-      host,
-    )
     const entry = tableByService.get('ollama-cloud')
-    const consumer = h.consumers.get('ollama-cloud')
-    if (!entry || !consumer) throw new Error('missing Ollama Cloud member')
-    let sends = 0
-    const fetch = createFetch({
-      entry,
-      consumer,
-      placeholder,
-      fetch: async (input) => {
-        const request = input as Request
-        expect(request.url).toBe('https://ollama.com/v1/chat/completions')
-        expect(request.headers.get('authorization')).toBe(
-          `Bearer ${h.secretOf(item.credential)}`,
-        )
-        sends++
-        return new Response('ok')
-      },
+    if (!entry) throw new Error('missing Ollama Cloud entry')
+    const rows = [
+      row(item.credential, {
+        providerIds: item.providerIds,
+        categories: item.categories,
+      }),
+    ]
+    await withProviderHarness(rows, host, entry, async (h, signal) => {
+      const consumer = h.consumers.get('ollama-cloud')
+      if (!consumer) throw new Error('missing Ollama Cloud member')
+      let sends = 0
+      const fetch = createFetch({
+        entry,
+        consumer,
+        placeholder,
+        fetch: async (input) => {
+          const request = input as Request
+          expect(request.url).toBe('https://ollama.com/v1/chat/completions')
+          expect(request.headers.get('authorization')).toBe(
+            `Bearer ${h.secretOf(item.credential)}`,
+          )
+          sends++
+          return new Response('ok')
+        },
+      })
+      expect(
+        await (
+          await fetch('https://ollama.com/v1/chat/completions', {
+            headers: bearer,
+            signal,
+          })
+        ).text(),
+      ).toBe('ok')
+      const reads = h.reads.length
+      for (const origin of [
+        'https://ollama.com.evil',
+        'https://api.ollama.com',
+        'https://ollama.com:8443',
+        'http://ollama.com',
+      ])
+        await expect(
+          fetch(`${origin}/v1/chat/completions`, { headers: bearer, signal }),
+        ).rejects.toMatchObject({ code: 'origin-refused' })
+      expect(h.reads).toHaveLength(reads)
+      expect(sends).toBe(1)
     })
-    expect(
-      await (
-        await fetch('https://ollama.com/v1/chat/completions', {
-          headers: bearer,
-        })
-      ).text(),
-    ).toBe('ok')
-    const reads = h.reads.length
-    for (const origin of [
-      'https://ollama.com.evil',
-      'https://api.ollama.com',
-      'https://ollama.com:8443',
-      'http://ollama.com',
-    ])
-      await expect(
-        fetch(`${origin}/v1/chat/completions`, { headers: bearer }),
-      ).rejects.toMatchObject({ code: 'origin-refused' })
-    expect(h.reads).toHaveLength(reads)
-    expect(sends).toBe(1)
   },
 )
 
@@ -377,41 +372,43 @@ test.each(hosts)(
       classifyRow(facts(item), publishedFacts(host, ['synthetic'])),
     ).toEqual(item.expected(host))
     if (host === 'pi') return
-    const h = await liveHarness(
-      [row(item.credential, { providerIds: item.providerIds })],
-      host,
-    )
     const entry = tableByService.get('synthetic')
-    const consumer = h.consumers.get('synthetic')
-    if (!entry || !consumer) throw new Error('missing Synthetic member')
-    let sends = 0
-    const fetch = createFetch({
-      entry,
-      consumer,
-      placeholder,
-      fetch: async (input) => {
-        expect((input as Request).headers.get('authorization')).toBe(
-          `Bearer ${h.secretOf(item.credential)}`,
-        )
-        sends++
-        return new Response('ok')
-      },
-    })
-    expect(
-      await (
-        await fetch('https://api.synthetic.new/openai/v1/chat/completions', {
+    if (!entry) throw new Error('missing Synthetic entry')
+    const rows = [row(item.credential, { providerIds: item.providerIds })]
+    await withProviderHarness(rows, host, entry, async (h, signal) => {
+      const consumer = h.consumers.get('synthetic')
+      if (!consumer) throw new Error('missing Synthetic member')
+      let sends = 0
+      const fetch = createFetch({
+        entry,
+        consumer,
+        placeholder,
+        fetch: async (input) => {
+          expect((input as Request).headers.get('authorization')).toBe(
+            `Bearer ${h.secretOf(item.credential)}`,
+          )
+          sends++
+          return new Response('ok')
+        },
+      })
+      expect(
+        await (
+          await fetch('https://api.synthetic.new/openai/v1/chat/completions', {
+            headers: bearer,
+            signal,
+          })
+        ).text(),
+      ).toBe('ok')
+      const reads = h.reads.length
+      await expect(
+        fetch('https://api.synthetic.new.evil/openai/v1/chat/completions', {
           headers: bearer,
-        })
-      ).text(),
-    ).toBe('ok')
-    const reads = h.reads.length
-    await expect(
-      fetch('https://api.synthetic.new.evil/openai/v1/chat/completions', {
-        headers: bearer,
-      }),
-    ).rejects.toMatchObject({ code: 'origin-refused' })
-    expect(h.reads).toHaveLength(reads)
-    expect(sends).toBe(1)
+          signal,
+        }),
+      ).rejects.toMatchObject({ code: 'origin-refused' })
+      expect(h.reads).toHaveLength(reads)
+      expect(sends).toBe(1)
+    })
   },
 )
 
@@ -558,47 +555,53 @@ test('Kimi global plan is served under the catalog id, not the retired provider 
 })
 
 test('Kimi serves both documented regions but refuses origin and path lookalikes before reading the vault', async () => {
-  const h = await liveHarness([
-    row('kimi', { providerIds: ['kimi-code-plan-global'] }),
-  ])
   const entry = tableByService.get('kimi-coding')
-  const consumer = h.consumers.get('kimi-code-plan-global')
-  if (!entry || !consumer) throw new Error('missing Kimi global-plan member')
-  const sent: string[] = []
-  const fetch = createFetch({
-    entry,
-    consumer,
-    placeholder,
-    fetch: async (input) => {
-      const request = input as Request
-      expect(request.headers.get('authorization')).toBe(
-        `Bearer ${h.secretOf('kimi')}`,
-      )
-      sent.push(request.url)
-      return new Response('OK')
-    },
-  })
-  for (const origin of ['https://api.kimi.com', 'https://api.kimi.ai'])
-    expect(
-      await (
-        await fetch(`${origin}/coding/v1/chat/completions`, { headers: bearer })
-      ).text(),
-    ).toBe('OK')
-  const reads = h.reads.length
-  for (const url of [
-    'https://api.kimi.ai.example/coding/v1/chat/completions',
-    'https://kimi.ai/coding/v1/chat/completions',
-    'https://other.kimi.ai/coding/v1/chat/completions',
-    'https://api.kimi.ai:8443/coding/v1/chat/completions',
-    'http://api.kimi.ai/coding/v1/chat/completions',
-    'https://example.com/https://api.kimi.ai/coding/v1/chat/completions',
-    'https://api.kimi.ai@example.com/coding/v1/chat/completions',
-  ])
-    await expect(fetch(url, { headers: bearer })).rejects.toMatchObject({
-      code: 'origin-refused',
+  if (!entry) throw new Error('missing Kimi entry')
+  const rows = [row('kimi', { providerIds: ['kimi-code-plan-global'] })]
+  await withProviderHarness(rows, 'opencode1', entry, async (h, signal) => {
+    const consumer = h.consumers.get('kimi-code-plan-global')
+    if (!consumer) throw new Error('missing Kimi global-plan member')
+    const sent: string[] = []
+    const fetch = createFetch({
+      entry,
+      consumer,
+      placeholder,
+      fetch: async (input) => {
+        const request = input as Request
+        expect(request.headers.get('authorization')).toBe(
+          `Bearer ${h.secretOf('kimi')}`,
+        )
+        sent.push(request.url)
+        return new Response('OK')
+      },
     })
-  expect(h.reads).toHaveLength(reads)
-  expect(sent).toHaveLength(2)
+    for (const origin of ['https://api.kimi.com', 'https://api.kimi.ai'])
+      expect(
+        await (
+          await fetch(`${origin}/coding/v1/chat/completions`, {
+            headers: bearer,
+            signal,
+          })
+        ).text(),
+      ).toBe('OK')
+    const reads = h.reads.length
+    for (const url of [
+      'https://api.kimi.ai.example/coding/v1/chat/completions',
+      'https://kimi.ai/coding/v1/chat/completions',
+      'https://other.kimi.ai/coding/v1/chat/completions',
+      'https://api.kimi.ai:8443/coding/v1/chat/completions',
+      'http://api.kimi.ai/coding/v1/chat/completions',
+      'https://example.com/https://api.kimi.ai/coding/v1/chat/completions',
+      'https://api.kimi.ai@example.com/coding/v1/chat/completions',
+    ])
+      await expect(
+        fetch(url, { headers: bearer, signal }),
+      ).rejects.toMatchObject({
+        code: 'origin-refused',
+      })
+    expect(h.reads).toHaveLength(reads)
+    expect(sent).toHaveLength(2)
+  })
 })
 
 test('the catalog a test host is given holds both the live and the fixture providers', () => {
@@ -690,34 +693,37 @@ for (const host of hosts) {
 }
 
 test('a shipped provider refuses a misplaced placeholder with no vault read', async () => {
-  const h = await liveHarness(
-    [row('apikey:deepseek', { providerIds: ['deepseek'] })],
-    'opencode2',
-  )
-  const consumer = h.consumers.get('deepseek')
   const entry = tableByService.get('deepseek')
-  if (!consumer || !entry) throw new Error('missing deepseek member')
-  const options = { entry, placeholder, consumer }
-  const fetch = createFetch({
-    ...options,
-    fetch: async () => {
-      throw new Error('must not send')
-    },
+  if (!entry) throw new Error('missing deepseek entry')
+  const rows = [row('apikey:deepseek', { providerIds: ['deepseek'] })]
+  await withProviderHarness(rows, 'opencode2', entry, async (h, signal) => {
+    const consumer = h.consumers.get('deepseek')
+    if (!consumer) throw new Error('missing deepseek member')
+    const options = { entry, placeholder, consumer }
+    const fetch = createFetch({
+      ...options,
+      fetch: async () => {
+        throw new Error('must not send')
+      },
+    })
+    for (const headers of [
+      { 'x-api-key': placeholder },
+      { ...bearer, 'x-api-key': placeholder },
+      { authorization: placeholder },
+    ] as Record<string, string>[]) {
+      await expect(
+        fetch('https://api.deepseek.com/v1/chat/completions', {
+          headers,
+          signal,
+        }),
+      ).rejects.toMatchObject({ code: 'placement-refused' })
+      await expect(
+        servingCallbacks(options).request(
+          new URL('https://api.deepseek.com/v1/chat/completions'),
+          new Headers(headers),
+        ),
+      ).rejects.toMatchObject({ code: 'placement-refused' })
+    }
+    expect(h.reads).toEqual([])
   })
-  for (const headers of [
-    { 'x-api-key': placeholder },
-    { ...bearer, 'x-api-key': placeholder },
-    { authorization: placeholder },
-  ] as Record<string, string>[]) {
-    await expect(
-      fetch('https://api.deepseek.com/v1/chat/completions', { headers }),
-    ).rejects.toMatchObject({ code: 'placement-refused' })
-    await expect(
-      servingCallbacks(options).request(
-        new URL('https://api.deepseek.com/v1/chat/completions'),
-        new Headers(headers),
-      ),
-    ).rejects.toMatchObject({ code: 'placement-refused' })
-  }
-  expect(h.reads).toEqual([])
 })
