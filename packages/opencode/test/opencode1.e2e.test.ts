@@ -36,9 +36,20 @@ let second: Mock
 const hosts: Host[] = []
 let stamp = ''
 
-async function host(p: Profile, env: Record<string, string> = {}) {
+/**
+ * Starts a host and waits until the plugin has applied its first vault account
+ * list. On a slow runner a turn sent before that gets the plugin's fail-closed
+ * startup refusal, which only a test with an unreachable vault wants to see.
+ */
+async function host(
+  p: Profile,
+  env: Record<string, string> = {},
+  { listed = true } = {},
+) {
   const started = await startHost(p, env)
   hosts.push(started)
+  // The command resolves only once the list is committed and in use.
+  if (listed) await started.command(await started.session(), 'refusals')
   return started
 }
 async function stopAll() {
@@ -137,7 +148,6 @@ describe.skipIf(!enabled)(`OpenCode 1 real host (${process.platform})`, () => {
       )
       await stopAll()
       h = await host(p)
-      // Wait for this host's vault account list before its first turn.
       expect(await h.command(await h.session(), 'refusals')).toContain(
         'Rows left to other plugins: 0',
       )
@@ -165,7 +175,6 @@ describe.skipIf(!enabled)(`OpenCode 1 real host (${process.platform})`, () => {
         cerebras: { type: 'api', key: placeholderOf('cerebras') },
       })
       const h = await host(p)
-      // The title can send first; wait for the vault account list to commit.
       const session = await h.session()
       const refusals = await h.command(session, 'refusals')
       expect(refusals).toContain('Rows left to other plugins: 0')
@@ -496,7 +505,7 @@ describe.skipIf(!enabled)(`OpenCode 1 real host (${process.platform})`, () => {
       expect(await reports(p)).toEqual([])
       await stopAll()
       reset()
-      h = await host(p)
+      h = await host(p, {}, { listed: false })
       const result = await h.turn(A)
       expect(result.error).toContain('could not be reached')
       expect(mock.requests).toEqual([])
@@ -655,9 +664,6 @@ describe.skipIf(!enabled)(`OpenCode 1 real host (${process.platform})`, () => {
       })
       await p.setAuth({ [A]: placeholderA })
       const h = await host(p)
-      // The title can send first, so wait for the first vault account list to
-      // be applied. On a slow runner a turn sent before it gets the plugin's
-      // fail-closed startup refusal, which is not what this test checks.
       const session = await h.session()
       expect(await h.command(session, 'accounts')).toContain(
         `${A}: 1 vault account(s)`,
@@ -702,7 +708,7 @@ describe.skipIf(!enabled)(`OpenCode 1 real host (${process.platform})`, () => {
         rows: [vaultRow('a', A)],
         served: { a: { material: 'vault-key-a' } },
       })
-      const h = await host(p)
+      const h = await host(p, {}, { listed: false })
       const session = await h.session()
       expect(await h.command(session, `use ${A}`)).toContain('no vault account')
       expect((await p.auth())[A]).toBeUndefined()
