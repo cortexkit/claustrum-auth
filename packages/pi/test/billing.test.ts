@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, onTestFinished, spyOn, test } from 'bun:test'
 import type {
   AssistantMessageEventStream,
   SimpleStreamOptions,
@@ -25,7 +25,7 @@ import { agentDir } from './harness.ts'
 async function turn(
   provider: 'deepseek' | 'cerebras',
   ownKey = false,
-  retry = false,
+  retry: false | 402 | 429 = false,
   redirect = false,
   onSemantics?: () => void,
   onReady?: () => void,
@@ -34,6 +34,8 @@ async function turn(
     refusal?: string
     signal?: AbortSignal
     cacheRetention?: SimpleStreamOptions['cacheRetention']
+    onRead?: () => void
+    onSend?: () => void
   } = {},
 ) {
   const base = supportedProviders.find((row) => row.service === provider)
@@ -67,6 +69,7 @@ async function turn(
       return { rows, view: 'view-1', grants: undefined, grantTuples: undefined }
     },
     async getScoped({ credentialId }) {
+      routingExpectation.onRead?.()
       const listed = rows.find((row) => row.id === credentialId)
       if (!listed)
         throw new Error(`unknown fixture credential: ${credentialId}`)
@@ -156,6 +159,7 @@ async function turn(
         cacheRetention: routingExpectation.cacheRetention,
         apiKey: ownKey ? 'user-key' : placeholderKey(provider),
         fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+          routingExpectation.onSend?.()
           requests++
           const request = new Request(input, init)
           includeUsage = (await request.json()).stream_options
@@ -165,8 +169,8 @@ async function turn(
               : `Bearer secret-apikey:${provider}${routingExpectation.second || (retry && sends > 0) ? ':second' : ''}-1`,
           )
           if (retry && ++sends === 1)
-            return new Response('busy', {
-              status: 429,
+            return new Response('{}', {
+              status: retry,
               headers: { 'retry-after': '120' },
             })
           if (redirect && ++sends === 1)
@@ -208,6 +212,8 @@ function servedReport(provider = 'deepseek') {
     account_id: 'account-1',
     credential_id: `apikey:${provider}`,
     outcome: 'served',
+    request_id: expect.any(String),
+    started_at_ms: expect.any(Number),
     headers: {},
   }
 }
@@ -316,42 +322,64 @@ test('Pi routing refusal and no answer stop before the transport', async () => {
   }
 })
 
-test('Pi reroute retains the main step and bills both physical sends with different UUIDs and attempts', async () => {
-  const steps: unknown[] = []
-  const { reports } = captureBilling(
-    false,
-    async (request: { provider: string; step?: unknown }) => {
-      steps.push(request.step)
-      return { account_id: `account-${steps.length}` }
-    },
-  )
-  await turn('deepseek', false, true)
-  expect(steps).toEqual(['main', 'main'])
-  // The 429 on the first key also tells routing to back off that key.
-  expect(
-    reports.filter((report) => report.kind === 'transient_backoff'),
-  ).toEqual([
-    expect.objectContaining({
-      account_id: 'account-1',
-      retry_at_ms: expect.any(Number),
-    }),
-  ])
-  const sent = reports.filter((report) => report.kind !== 'transient_backoff')
-  expect(sent).toHaveLength(3)
-  expect(sent[1]).toEqual({
-    ...servedReport(),
-    account_id: 'account-2',
-    credential_id: 'apikey:deepseek:second',
-  })
-  const billing = sent.filter((report) => report.kind === 'billing')
-  expect(
-    billing.map((report) => [report.attempt, report.status, report.outcome]),
-  ).toEqual([
-    [1, 429, 'failed'],
-    [2, 200, 'completed'],
-  ])
-  expect(billing[0]?.attempt_id).not.toBe(billing[1]?.attempt_id)
-})
+test.each([402, 429] as const)(
+  'Pi reroutes HTTP %i with separately correlated and billed sends',
+  async (status) => {
+    const asks: { provider: string; step?: unknown; request_id?: unknown }[] =
+      []
+    const { reports } = captureBilling(
+      false,
+      async (request: (typeof asks)[number]) => {
+        asks.push(request)
+        return { account_id: `account-${asks.length}` }
+      },
+    )
+    const epoch = Date.now()
+    let now = epoch
+    const clock = spyOn(Date, 'now').mockImplementation(() => now)
+    onTestFinished(() => clock.mockRestore())
+    await turn('deepseek', false, status, false, undefined, undefined, {
+      onRead: () => {
+        now += 10
+      },
+      onSend: () => {
+        now += 100
+      },
+    })
+    expect(asks.map(({ step }) => step)).toEqual(['main', 'main'])
+    expect(asks.map(({ request_id }) => request_id)).toEqual([
+      expect.any(String),
+      expect.any(String),
+    ])
+    expect(asks[0]?.request_id).not.toBe(asks[1]?.request_id)
+    expect(reports.filter((report) => report.kind !== 'billing')).toEqual([
+      {
+        account_id: 'account-1',
+        credential_id: 'apikey:deepseek',
+        request_id: asks[0]?.request_id,
+        started_at_ms: epoch + 10,
+        ...(status === 402
+          ? { outcome: 'credential_refused', provider_code: 'http_402' }
+          : { kind: 'transient_backoff', retry_at_ms: epoch + 110 + 120_000 }),
+      },
+      {
+        ...servedReport(),
+        account_id: 'account-2',
+        credential_id: 'apikey:deepseek:second',
+        request_id: asks[1]?.request_id,
+        started_at_ms: epoch + 120,
+      },
+    ])
+    const billing = reports.filter((report) => report.kind === 'billing')
+    expect(
+      billing.map((report) => [report.attempt, report.status, report.outcome]),
+    ).toEqual([
+      [1, status, 'failed'],
+      [2, 200, 'completed'],
+    ])
+    expect(billing[0]?.attempt_id).not.toBe(billing[1]?.attempt_id)
+  },
+)
 
 test('Pi followed same-origin redirect bills only the completed model call', async () => {
   const { reports } = captureBilling()

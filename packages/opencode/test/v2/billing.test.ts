@@ -20,6 +20,8 @@ function servedReport(provider = 'deepseek') {
     account_id: 'account-1',
     credential_id: `apikey:${provider}`,
     outcome: 'served',
+    request_id: expect.any(String),
+    started_at_ms: expect.any(Number),
     headers: {},
   }
 }

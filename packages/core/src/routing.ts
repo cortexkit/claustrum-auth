@@ -36,6 +36,7 @@ export interface RoutedKey {
   routeId: string
   accountId: string
   credentialId: string
+  requestId: string
   admissionId?: string
 }
 
@@ -73,22 +74,27 @@ export async function selectRoutedKey(
       credentialId: row.credentialId,
       accountId: row.accountIdentity ?? row.credentialId,
     }))
+  const requestId = randomUUID()
   const answer = await askRoutingUntilCapacity(
     {
       sessionId,
       provider: routingProviderName(provider),
       modelId,
       candidates,
-      requestId: randomUUID(),
+      requestId,
       step,
     },
     { signal },
   )
   if (!answer) throw new ClaustrumAuthError('routing-no-answer')
   if ('refused' in answer) throw new ClaustrumAuthError('routing-declined')
-  return answer.admissionId === undefined
-    ? answer.candidate
-    : { ...answer.candidate, admissionId: answer.admissionId }
+  return {
+    ...answer.candidate,
+    requestId,
+    ...(answer.admissionId === undefined
+      ? {}
+      : { admissionId: answer.admissionId }),
+  }
 }
 
 const retiredBodyMaxBytes = 64 * 1024
@@ -171,6 +177,7 @@ export function checkRoutedModelRetired(
 export async function reportRoutedBalance(
   key: RoutedKey | undefined,
   sessionId: string | undefined,
+  startedAtMs: number | undefined,
   service: string,
   status: number,
   body: () => Promise<string>,
@@ -184,6 +191,8 @@ export async function reportRoutedBalance(
     sessionId,
     accountId: key.accountId,
     credentialId: key.credentialId,
+    requestId: key.requestId,
+    startedAtMs,
     outcome: 'credential_refused',
     providerCode,
   })
@@ -201,6 +210,7 @@ function retryTimestamp(resetAt: number | undefined): number | undefined {
 export function reportRoutedBackoff(
   key: RoutedKey | undefined,
   sessionId: string | undefined,
+  startedAtMs: number | undefined,
   headers: Headers,
   now: number,
 ): void {
@@ -220,6 +230,8 @@ export function reportRoutedBackoff(
       sessionId,
       accountId: key.accountId,
       credentialId: key.credentialId,
+      requestId: key.requestId,
+      startedAtMs,
       kind: 'transient_backoff',
       retryAtMs,
     })
@@ -231,6 +243,7 @@ export function reportRoutedBackoff(
 export function routedCompletion(
   key: RoutedKey | undefined,
   sessionId: string | undefined,
+  startedAtMs: number | undefined,
   response: Response,
 ): (() => void) | undefined {
   if (!key || !sessionId || !response.ok) return undefined
@@ -250,6 +263,8 @@ export function routedCompletion(
       sessionId,
       accountId: key.accountId,
       credentialId: key.credentialId,
+      requestId: key.requestId,
+      startedAtMs,
       outcome: 'served',
       headers,
     })

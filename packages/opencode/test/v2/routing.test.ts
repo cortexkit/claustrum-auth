@@ -82,6 +82,7 @@ async function world(
   service = 'fixture-a',
   subscription = false,
   routingWaitTimer?: VaultAdapterOptions['routingWaitTimer'],
+  now = () => backoffNow,
 ) {
   const h = await harness(
     subscription
@@ -104,7 +105,7 @@ async function world(
     consumer: async () => h.consumer,
     rateLimitMarks: new Map(),
     routingWaitTimer,
-    now: () => backoffNow,
+    now,
   })
   const send = async (
     input: Parameters<typeof adapter.chooseAccount>[0] = {
@@ -428,6 +429,86 @@ test('routing OC2 retry excludes earlier keys and asks again', async () => {
   expect(calls.map(({ request }) => request.step)).toEqual(['main', 'main'])
 })
 
+test('routing OC2 overlapping sends and a reroute keep their own question and pre-send time', async () => {
+  let now = backoffNow
+  const { h, send, adapter } = await world(
+    'fixture-a',
+    false,
+    undefined,
+    () => now,
+  )
+  const { calls, reports } = routing(async (call) => ({
+    account_id: call === 3 ? 'b' : 'a',
+  }))
+  h.setGet(async ({ credentialId }) => {
+    now += 10
+    return {
+      credentialId,
+      material: `secret-${credentialId}`,
+      recordVersion: 1,
+      expiresAtMs: null,
+    }
+  })
+  const older = await send()
+  const newer = await send()
+  now += 100
+  await adapter.limitFromResponse?.({
+    status: 429,
+    headers: new Headers(),
+    body: async () => '{}',
+    attempt: newer.attempt,
+  })
+  const retry = await send({
+    ...scope,
+    phase: 'retry',
+    rerouteFrom: {
+      accountId: newer.attempt.accountId,
+      limit: { status: 429, reason: 'rate-limit' },
+    },
+  })
+  now += 100
+  await (await retry.respond(new Response('{}'))).text()
+  await (await older.respond(new Response('{}'))).text()
+
+  const ids = calls.map(({ request }) => request.request_id)
+  expect(ids).toEqual([
+    expect.any(String),
+    expect.any(String),
+    expect.any(String),
+  ])
+  expect(new Set(ids).size).toBe(3)
+  expect(
+    reports.filter(
+      (report) => (report as { kind?: string }).kind !== 'billing',
+    ),
+  ).toEqual([
+    {
+      kind: 'transient_backoff',
+      account_id: 'a',
+      credential_id: 'a',
+      retry_at_ms: backoffNow + 120 + 5000,
+      request_id: ids[1],
+      started_at_ms: backoffNow + 20,
+    },
+    {
+      outcome: 'served',
+      account_id: 'b',
+      credential_id: 'b',
+      headers: {},
+      request_id: ids[2],
+      started_at_ms: backoffNow + 130,
+    },
+    {
+      outcome: 'served',
+      account_id: 'a',
+      credential_id: 'a',
+      headers: {},
+      request_id: ids[0],
+      started_at_ms: backoffNow + 10,
+    },
+  ])
+})
+
 // Each case writes and loads an on-disk roster. Give those writes a separate
 // test deadline per case so teardown doesn't interrupt a later case.
 test.each([
@@ -450,7 +531,7 @@ test.each([
   'routing OC2 balance reports once and never for auth failures or self-set caps (%s, HTTP %i, %s)',
   async (service, status, body, code) => {
     const { send, adapter } = await world(service)
-    const { reports } = routing(async () => ({ account_id: 'b' }))
+    const { calls, reports } = routing(async () => ({ account_id: 'b' }))
     const { attempt } = await send()
     for (let i = 0; i < 2; i++)
       await adapter.limitFromResponse?.({
@@ -467,6 +548,8 @@ test.each([
               credential_id: 'b',
               outcome: 'credential_refused',
               provider_code: code,
+              request_id: calls[0]?.request.request_id,
+              started_at_ms: backoffNow,
             },
           ]
         : [],
@@ -492,8 +575,12 @@ test.each([
   async (_scenario, headers, delay) => {
     const { send, adapter } = await world()
     const reports: unknown[] = []
+    let requestId: unknown
     installRoutingAccessor(() => ({
-      accountFor: async () => ({ account_id: 'b' }),
+      accountFor: async (request: Record<string, unknown>) => {
+        requestId = request.request_id
+        return { account_id: 'b' }
+      },
       report(payload: unknown) {
         reports.push(payload)
         return new Promise(() => {})
@@ -515,6 +602,8 @@ test.each([
         account_id: 'b',
         credential_id: 'b',
         retry_at_ms: backoffNow + delay,
+        request_id: requestId,
+        started_at_ms: backoffNow,
       },
     ])
   },
@@ -542,7 +631,7 @@ test.each([false, true])(
 
 test('routing OC2 completed routed replies report served once with only rate-limit headers', async () => {
   const { send } = await world()
-  const { reports } = routing(async () => ({ account_id: 'b' }))
+  const { calls, reports } = routing(async () => ({ account_id: 'b' }))
   const { respond } = await send()
   const original = new Response(
     'data: {"choices":[{"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
@@ -571,6 +660,8 @@ test('routing OC2 completed routed replies report served once with only rate-lim
       account_id: 'b',
       credential_id: 'b',
       outcome: 'served',
+      request_id: calls[0]?.request.request_id,
+      started_at_ms: backoffNow,
       headers: {
         'x-ratelimit-remaining': '001',
         'ratelimit-reset': '42',
@@ -588,7 +679,7 @@ test('routing OC2 completed routed replies report served once with only rate-lim
 
 test('routing OC2 JSON EOF reports served with empty headers', async () => {
   const { send } = await world()
-  const { reports } = routing(async () => ({ account_id: 'b' }))
+  const { calls, reports } = routing(async () => ({ account_id: 'b' }))
   const { respond } = await send()
   const response = await respond(new Response('{"ok":true}'))
   await response.text()
@@ -597,14 +688,21 @@ test('routing OC2 JSON EOF reports served with empty headers', async () => {
       (report) => (report as { outcome: string }).outcome === 'served',
     ),
   ).toEqual([
-    { account_id: 'b', credential_id: 'b', outcome: 'served', headers: {} },
+    {
+      account_id: 'b',
+      credential_id: 'b',
+      outcome: 'served',
+      headers: {},
+      request_id: calls[0]?.request.request_id,
+      started_at_ms: backoffNow,
+    },
   ])
 })
 
 test('routing OC2 cuts send no served; terminal cancellation sends exactly one', async () => {
   for (const terminal of [false, true]) {
     const { send } = await world()
-    const { reports } = routing(async () => ({ account_id: 'b' }))
+    const { calls, reports } = routing(async () => ({ account_id: 'b' }))
     const { respond } = await send()
     const original = new Response(
       new ReadableStream({
@@ -637,6 +735,8 @@ test('routing OC2 cuts send no served; terminal cancellation sends exactly one',
               account_id: 'b',
               credential_id: 'b',
               outcome: 'served',
+              request_id: calls[0]?.request.request_id,
+              started_at_ms: backoffNow,
               headers: {},
             },
           ]
@@ -649,7 +749,7 @@ test.each([400, 401, 402, 403, 429, 500])(
   'routing OC2 non-2xx replies never report served (HTTP %i)',
   async (status) => {
     const { send, adapter } = await world('deepseek')
-    const { reports } = routing(async () => ({ account_id: 'b' }))
+    const { calls, reports } = routing(async () => ({ account_id: 'b' }))
     const { attempt, respond } = await send()
     await adapter.limitFromResponse?.({
       status,
@@ -671,6 +771,8 @@ test.each([400, 401, 402, 403, 429, 500])(
               credential_id: 'b',
               outcome: 'credential_refused',
               provider_code: 'http_402',
+              request_id: calls[0]?.request.request_id,
+              started_at_ms: backoffNow,
             },
           ]
         : status === 429
@@ -680,6 +782,8 @@ test.each([400, 401, 402, 403, 429, 500])(
                 account_id: 'b',
                 credential_id: 'b',
                 retry_at_ms: backoffNow + 5000,
+                request_id: calls[0]?.request.request_id,
+                started_at_ms: backoffNow,
               },
             ]
           : [],

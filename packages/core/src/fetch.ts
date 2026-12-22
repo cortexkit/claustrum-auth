@@ -327,7 +327,8 @@ export function createFetch(options: FetchOptions): CoreFetch {
             if (trust.enabled) await trust.assertTrusted()
             let billing: BillingAttempt | undefined
             try {
-              sentAt = now()
+              const startedAtMs = now()
+              sentAt = startedAtMs
               const reply = await options.fetch(outbound)
               if (
                 options.billing &&
@@ -343,7 +344,12 @@ export function createFetch(options: FetchOptions): CoreFetch {
               return observeBillingResponse(
                 billing,
                 reply,
-                routedCompletion(routed, options.routing?.sessionId, reply),
+                routedCompletion(
+                  routed,
+                  options.routing?.sessionId,
+                  startedAtMs,
+                  reply,
+                ),
               )
             } catch (error) {
               const failedBilling = billing ?? options.billing?.(receipt)
@@ -417,6 +423,7 @@ export function createFetch(options: FetchOptions): CoreFetch {
           reportRoutedBackoff(
             routed,
             options.routing?.sessionId,
+            sentAt,
             response.headers,
             observedAt,
           )
@@ -432,6 +439,7 @@ export function createFetch(options: FetchOptions): CoreFetch {
         await reportRoutedBalance(
           routed,
           options.routing?.sessionId,
+          sentAt,
           options.entry.service,
           response.status,
           () => response.clone().text(),

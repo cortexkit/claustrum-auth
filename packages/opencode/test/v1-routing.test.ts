@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, onTestFinished, spyOn, test } from 'bun:test'
 import { harness, row, withProviderHarness } from '../../core/test/fakes.ts'
 import { capacityRouting, routing } from '../../core/test/routing-fixtures.ts'
 import {
@@ -91,6 +91,8 @@ test('routing OC1 uses stamped session and routing key, strips private header, f
       account_id: 'account-b',
       credential_id: 'b',
       outcome: 'served',
+      request_id: calls[0]?.request.request_id,
+      started_at_ms: expect.any(Number),
       headers: {},
     },
   ])
@@ -128,6 +130,80 @@ test('routing OC1 uses stamped session and routing key, strips private header, f
   )
   expect(sent).toHaveLength(1)
 })
+
+test.each([402, 429])(
+  'routing OC1 correlates HTTP %i and a successful reroute with their own sends',
+  async (status) => {
+    const h = await harness([row('a'), row('b')])
+    const epoch = Date.now()
+    let now = epoch
+    const clock = spyOn(Date, 'now').mockImplementation(() => now)
+    onTestFinished(() => clock.mockRestore())
+    const { calls, reports } = routing(async (call) => ({
+      account_id: call === 1 ? 'account-a' : 'account-b',
+    }))
+    h.setGet(async ({ credentialId }) => {
+      now += 10
+      return {
+        credentialId,
+        accountId: `account-${credentialId}`,
+        material: `secret-${credentialId}`,
+        recordVersion: 1,
+        expiresAtMs: null,
+      }
+    })
+    const serve = providerFetch({
+      provider: 'fixture-a',
+      entry: { ...fixtureEntries[0], service: 'deepseek' },
+      consumer: h.consumer,
+      envNames: async () => [],
+      env: () => ({}),
+      transport: async (req) => {
+        now += 100
+        return new Response('{}', {
+          status:
+            new Request(req).headers.get('authorization') === 'Bearer secret-a'
+              ? status
+              : 200,
+        })
+      },
+    })
+    const response = await serve('https://fixture.invalid', {
+      headers: {
+        authorization: `Bearer ${placeholderFor('fixture-a')}`,
+        'session-id': 'host-session',
+      },
+    })
+    expect(response.status).toBe(200)
+    await response.text()
+    expect(calls.map(({ request }) => request.request_id)).toEqual([
+      expect.any(String),
+      expect.any(String),
+    ])
+    const first = calls[0]?.request.request_id
+    const second = calls[1]?.request.request_id
+    expect(first).not.toBe(second)
+    expect(reports).toEqual([
+      {
+        account_id: 'account-a',
+        credential_id: 'a',
+        request_id: first,
+        started_at_ms: epoch + 10,
+        ...(status === 402
+          ? { outcome: 'credential_refused', provider_code: 'http_402' }
+          : { kind: 'transient_backoff', retry_at_ms: epoch + 110 + 5000 }),
+      },
+      {
+        account_id: 'account-b',
+        credential_id: 'b',
+        outcome: 'served',
+        headers: {},
+        request_id: second,
+        started_at_ms: epoch + 120,
+      },
+    ])
+  },
+)
 
 test('routing OC1 waits for capacity and re-asks for the same attempt', async () => {
   const { sent, serve, init } = await world()

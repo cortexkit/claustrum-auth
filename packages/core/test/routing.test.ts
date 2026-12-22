@@ -538,7 +538,7 @@ test.each([
   'routing pi reports a routed 429 once with %s',
   async (_scenario, headers, delay) => {
     const h = await harness([row('a'), row('b')], 'pi')
-    const { reports } = routing(async (call) => ({
+    const { calls, reports } = routing(async (call) => ({
       account_id: call === 1 ? 'account-a' : 'account-b',
     }))
     const serve = createFetch({
@@ -567,6 +567,8 @@ test.each([
         account_id: 'account-a',
         credential_id: 'a',
         retry_at_ms: backoffNow + delay,
+        request_id: calls[0]?.request.request_id,
+        started_at_ms: backoffNow,
       },
     ])
   },
@@ -663,7 +665,7 @@ for (const [scenario, service, status, body, code] of [
       const h = await timing.phase('fixture setup', () =>
         harness([row('a', { accountId: undefined }), row('b')]),
       )
-      const { reports } = routing(async (call) =>
+      const { calls, reports } = routing(async (call) =>
         call === 1
           ? { account_id: 'a' }
           : { refused: { code: 'account_selection_final' } },
@@ -692,6 +694,8 @@ for (const [scenario, service, status, body, code] of [
                 credential_id: 'a',
                 outcome: 'credential_refused',
                 provider_code: code,
+                request_id: calls[0]?.request.request_id,
+                started_at_ms: backoffNow,
               },
             ]
           : status === 429
@@ -701,6 +705,8 @@ for (const [scenario, service, status, body, code] of [
                   account_id: 'a',
                   credential_id: 'a',
                   retry_at_ms: backoffNow + 5000,
+                  request_id: calls[0]?.request.request_id,
+                  started_at_ms: backoffNow,
                 },
               ]
             : [],

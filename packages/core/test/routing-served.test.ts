@@ -10,7 +10,7 @@ import { routing } from './routing-fixtures.ts'
 for (const host of ['opencode1', 'pi'] as const) {
   test(`routing ${host}: completed routed replies report served once with only rate-limit headers`, async () => {
     const h = await harness([row('key', { accountId: undefined })], host)
-    const { reports } = routing(async () => ({ account_id: 'key' }))
+    const { calls, reports } = routing(async () => ({ account_id: 'key' }))
     const serve = createFetch({
       entry: fixtureEntries[0],
       placeholder,
@@ -64,6 +64,8 @@ for (const host of ['opencode1', 'pi'] as const) {
         account_id: 'key',
         credential_id: 'key',
         outcome: 'served',
+        request_id: calls[0]?.request.request_id,
+        started_at_ms: expect.any(Number),
         headers: {
           'x-ratelimit-remaining': '001',
           'ratelimit-reset': '42',
@@ -77,7 +79,7 @@ for (const host of ['opencode1', 'pi'] as const) {
 
   test(`routing ${host}: JSON EOF reports served with empty headers without billing`, async () => {
     const h = await harness([row('key', { accountId: undefined })], host)
-    const { reports } = routing(async () => ({ account_id: 'key' }))
+    const { calls, reports } = routing(async () => ({ account_id: 'key' }))
     const serve = createFetch({
       entry: fixtureEntries[0],
       placeholder,
@@ -97,6 +99,8 @@ for (const host of ['opencode1', 'pi'] as const) {
         account_id: 'key',
         credential_id: 'key',
         outcome: 'served',
+        request_id: calls[0]?.request.request_id,
+        started_at_ms: expect.any(Number),
         headers: {},
       },
     ])
@@ -168,7 +172,7 @@ for (const host of ['opencode1', 'pi'] as const) {
       '{"type":"response.completed","response":{"id":"reply"}}',
     ]) {
       const h = await harness([row('key', { accountId: undefined })], host)
-      const { reports } = routing(async () => ({ account_id: 'key' }))
+      const { calls, reports } = routing(async () => ({ account_id: 'key' }))
       const serve = createFetch({
         entry: fixtureEntries[0],
         placeholder,
@@ -204,6 +208,8 @@ for (const host of ['opencode1', 'pi'] as const) {
           account_id: 'key',
           credential_id: 'key',
           outcome: 'served',
+          request_id: calls[0]?.request.request_id,
+          started_at_ms: expect.any(Number),
           headers: {},
         },
       ])
@@ -214,7 +220,7 @@ for (const host of ['opencode1', 'pi'] as const) {
     const now = Date.UTC(2026, 0, 1)
     for (const status of [400, 401, 402, 403, 429, 500]) {
       const h = await harness([row('key', { accountId: undefined })], host)
-      const { reports } = routing(async () => ({ account_id: 'key' }))
+      const { calls, reports } = routing(async () => ({ account_id: 'key' }))
       const serve = createFetch({
         entry: { ...fixtureEntries[0], service: 'deepseek' },
         placeholder,
@@ -239,6 +245,8 @@ for (const host of ['opencode1', 'pi'] as const) {
                 credential_id: 'key',
                 outcome: 'credential_refused',
                 provider_code: 'http_402',
+                request_id: calls[0]?.request.request_id,
+                started_at_ms: now,
               },
             ]
           : status === 429
@@ -248,6 +256,8 @@ for (const host of ['opencode1', 'pi'] as const) {
                   account_id: 'key',
                   credential_id: 'key',
                   retry_at_ms: now + 5000,
+                  request_id: calls[0]?.request.request_id,
+                  started_at_ms: now,
                 },
               ]
             : [],
@@ -287,7 +297,7 @@ for (const host of ['opencode1', 'pi'] as const) {
           observeBillingResponse(
             undefined,
             original,
-            routedCompletion(undefined, 'session', original),
+            routedCompletion(undefined, 'session', undefined, original),
           ),
         ).toBe(original)
         const serve = createFetch({

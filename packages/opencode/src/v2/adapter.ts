@@ -756,6 +756,9 @@ export function createVaultAdapter(
           served.url.href === request.url
             ? new Request(request, { headers: served.headers })
             : await rebuild(request, served.url, served.headers)
+        // Record the start before the host or dedicated-header hook can send.
+        // Thalamus clears a limit only if the successful request started
+        // after the limit was observed.
         if (holder) holder.sentAt = now()
         return outgoing
       } catch (error) {
@@ -784,7 +787,12 @@ export function createVaultAdapter(
       const rewritten = observeBillingResponse(
         attempt.data?.billing,
         await redactResponse(response, [secret]),
-        routedCompletion(attempt.data?.routed, attempt.sessionID, response),
+        routedCompletion(
+          attempt.data?.routed,
+          attempt.sessionID,
+          attempt.data?.sentAt,
+          response,
+        ),
       )
       return isLocalLimitRefusal(response)
         ? localLimitRefusal(rewritten, localLimitRetry(response))
@@ -801,6 +809,7 @@ export function createVaultAdapter(
           reportRoutedBackoff(
             attempt.data.routed,
             attempt.sessionID,
+            attempt.data.sentAt,
             headers,
             now(),
           )
@@ -808,6 +817,7 @@ export function createVaultAdapter(
           await reportRoutedBalance(
             attempt.data.routed,
             attempt.sessionID,
+            attempt.data.sentAt,
             options.entry.service,
             status,
             body ?? (async () => ''),
