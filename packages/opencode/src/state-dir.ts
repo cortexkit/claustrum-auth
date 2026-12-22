@@ -70,6 +70,25 @@ export function resolveOpencodeStateDir(
   )
 }
 
+/** Refuses a `config-dir.json` that doesn't name this config folder. */
+function checkBinding(contents: string, identity: string): void {
+  let binding: unknown
+  try {
+    binding = JSON.parse(contents)
+  } catch {
+    throw startupRefusal('opencode-binding')
+  }
+  if (
+    !binding ||
+    typeof binding !== 'object' ||
+    !('version' in binding) ||
+    binding.version !== 1 ||
+    !('configDir' in binding) ||
+    binding.configDir !== identity
+  )
+    throw startupRefusal('opencode-binding')
+}
+
 /** Resolves OpenCode 1/2 state and binds derived folders before runtime writes. */
 export async function opencodeStateDir(
   env: Env = process.env,
@@ -86,7 +105,17 @@ export async function opencodeStateDir(
   const identity = configIdentity(opencodeConfigDir(env, home))
   const stateDir = resolveOpencodeStateDir(env, home)
   const manifest = path.join(stateDir, 'config-dir.json')
+  // The file is only ever replaced as a whole, so a bound folder needs no lock.
+  // OpenCode 2 loads the plugin once per open project, all at the same moment
+  // after a restart: with a lock they would wait for each other and time out.
+  const bound = await readFile(manifest, 'utf8').catch(() => undefined)
+  if (bound !== undefined) {
+    checkBinding(bound, identity)
+    return stateDir
+  }
   // Serialize first use so two hosts cannot replace a binding they never read.
+  // A file that could not be read above is read again here and named if it
+  // still fails.
   await startupStep('opencode-state-lock', () =>
     withLock(
       manifest,
@@ -107,21 +136,7 @@ export async function opencodeStateDir(
           )
           return
         }
-        let binding: unknown
-        try {
-          binding = JSON.parse(contents)
-        } catch {
-          throw startupRefusal('opencode-binding')
-        }
-        if (
-          !binding ||
-          typeof binding !== 'object' ||
-          !('version' in binding) ||
-          binding.version !== 1 ||
-          !('configDir' in binding) ||
-          binding.configDir !== identity
-        )
-          throw startupRefusal('opencode-binding')
+        checkBinding(contents, identity)
       },
     ),
   )

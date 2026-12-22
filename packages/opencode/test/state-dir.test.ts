@@ -13,7 +13,7 @@ import {
 } from 'node:fs/promises'
 import path from 'node:path'
 import * as claustrum from '@cortexkit/common-auth/claustrum'
-import { writeJsonAtomic } from '@cortexkit/common-auth/fs'
+import { withLock, writeJsonAtomic } from '@cortexkit/common-auth/fs'
 import { setTestEnv } from '../../core/test/env.ts'
 import { harness } from '../../core/test/fakes.ts'
 import {
@@ -258,6 +258,21 @@ test('a foreign config-dir.json refuses with fixed text and is never replaced', 
     'claustrum-auth did not start: could not bind config-dir.json to the OpenCode config folder. The state directory belongs to a different OpenCode config directory. Restore the matching config-folder setting or enroll the intended profile with setup, then restart OpenCode. Do not copy enrollment files between profiles.',
   )
   expect(JSON.parse(await readFile(manifest, 'utf8'))).toEqual(foreign)
+})
+
+test('a bound state folder resolves while another load holds its lock', async () => {
+  const { home, env } = await profile()
+  const dir = await opencodeStateDir(env, home)
+  await withLock(
+    path.join(dir, 'config-dir.json'),
+    { name: 'config-dir', ttlMs: 10_000, timeoutMs: 10_000, renew: true },
+    async () => {
+      const loads = Array.from({ length: 28 }, () =>
+        opencodeStateDir(env, home),
+      )
+      expect(new Set(await Promise.all(loads))).toEqual(new Set([dir]))
+    },
+  )
 })
 
 test('both OpenCode startups name a config-dir.json read failure and remedy without exposing the profile path', async () => {
