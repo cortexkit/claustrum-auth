@@ -96,7 +96,8 @@ A wrong-origin xAI handshake on OpenCode 2 reports:
 The host can wrap the refusal in its own stream error. Do not disable the
 origin check to make a custom endpoint work.
 
-Pi returns a local 400 response for a refused request. For example:
+Pi shows only the plugin's sentence for a refused request, and does not retry
+it. For example:
 
 > Request refused locally by the claustrum-auth plugin: this model's request carries the deepseek vault placeholder outside the Authorization header, and vault keys are only sent as Authorization: Bearer. Nothing was sent.
 

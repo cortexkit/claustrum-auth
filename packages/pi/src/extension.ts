@@ -76,6 +76,7 @@ import {
   ownedModels,
   type ServedApi,
 } from './models.js'
+import { refusalResponse, streamWithRefusals } from './refusal-stream.js'
 
 export type ClaustrumCore = ReturnType<typeof createCore>
 export interface PiExtensionOptions {
@@ -118,20 +119,6 @@ interface Served {
 /** The api_key Pi keeps in a provider's slot while the vault serves it. */
 export const placeholderKey = (provider: string) =>
   `cortexkit-claustrum-auth-v1-${provider}`
-
-// A refusal is answered with a local response rather than a thrown error, so
-// pi-ai shows its fixed text and neither the OpenAI SDK nor Pi retries it as a
-// connection failure.
-function refusalResponse(
-  served: Served,
-  code: string,
-  message = refusalText(code, served.provider, served.entry),
-) {
-  return Response.json(
-    { error: { message, type: 'claustrum_auth_refused', code } },
-    { status: 400, headers: { 'x-claustrum-auth-refusal': code } },
-  )
-}
 
 // Core rethrows errors from the serving loop through the credential redactor,
 // which keeps an error's name and string code but not its class, so refusals
@@ -396,11 +383,8 @@ class PiRuntime {
       // also covers each retry the provider's SDK makes.
       const inner = options?.fetch ?? globalThis.fetch
       const checked: CoreFetch = async (input, init) =>
-        (await this.#untrusted(served)) ?? inner(input, init)
-      return streamSimple(model, context, {
-        ...options,
-        fetch: checked as typeof fetch,
-      })
+        (await this.#untrusted()) ?? inner(input, init)
+      return streamWithRefusals(model, context, options ?? {}, checked)
     }
     const sessionId =
       options.sessionId ?? this.#ctx.sessionManager?.getSessionId()
@@ -413,20 +397,19 @@ class PiRuntime {
     }
     const inner = (options.fetch ?? globalThis.fetch) as CoreFetch
     if (!hasBillingAccessor())
-      return streamSimple(model, context, {
-        ...options,
-        fetch: this.ownedFetch(
-          served,
-          inner,
-          undefined,
-          routing,
-        ) as typeof fetch,
-      })
+      return streamWithRefusals(
+        model,
+        context,
+        options,
+        this.ownedFetch(served, inner, undefined, routing),
+      )
     let current: BillingAttempt | undefined
     let attempt = 0
-    const stream = streamSimple(model, context, {
-      ...options,
-      fetch: this.ownedFetch(
+    const stream = streamWithRefusals(
+      model,
+      context,
+      options,
+      this.ownedFetch(
         served,
         inner,
         (receipt) => {
@@ -445,8 +428,8 @@ class PiRuntime {
           return current
         },
         routing,
-      ) as typeof fetch,
-    })
+      ),
+    )
     void stream.result().then(
       (message) => current?.piEnd(message.responseId, message.stopReason),
       () => current?.end(),
@@ -455,13 +438,13 @@ class PiRuntime {
   }
 
   // The answer to a request the model list's trust check blocks, if it does.
-  async #untrusted(served: Served) {
+  async #untrusted() {
     try {
       await this.#trust.assertTrusted()
       return undefined
     } catch (error) {
       if (!isCatalogTrustRefusal(error)) throw error
-      return refusalResponse(served, 'catalog-trust', error.message)
+      return refusalResponse('catalog-trust', error.message)
     }
   }
 
@@ -485,7 +468,7 @@ class PiRuntime {
     })
     return async (input, init) => {
       if (this.#trust.enabled) {
-        const refusal = await this.#untrusted(served)
+        const refusal = await this.#untrusted()
         if (refusal) return refusal
       }
       try {
@@ -503,11 +486,15 @@ class PiRuntime {
         return await serve(input, init)
       } catch (error) {
         if (isCatalogTrustRefusal(error))
-          return refusalResponse(served, 'catalog-trust', error.message)
+          return refusalResponse('catalog-trust', error.message)
         const code = refusalCode(error)
         if (code === 'placement-refused' || code === 'origin-refused')
           this.#latestRefusal.set(served.provider, code)
-        if (code) return refusalResponse(served, code)
+        if (code)
+          return refusalResponse(
+            code,
+            refusalText(code, served.provider, served.entry),
+          )
         throw error
       }
     }

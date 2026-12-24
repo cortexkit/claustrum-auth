@@ -54,10 +54,7 @@ describe.skipIf(!e2e)('Pi extension on the real host', () => {
       await pi.command({ type: 'set_auto_retry', enabled: true })
       await pi.slash('/claustrum use fixture-a')
       const result = await pi.turn('fixture-a', 'ok')
-      // The OpenAI SDK wraps the fixed local text in its HTTP error envelope.
-      expect(result.error).toBe(
-        `400: ${JSON.stringify({ message, type: 'claustrum_auth_refused', code: mode === 'refuse' ? 'routing-declined' : 'routing-no-answer' })}`,
-      )
+      expect(result.error).toBe(message)
       expect(mock.seen).toEqual([])
       expect(vault.reads).toEqual([])
     })
