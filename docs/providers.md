@@ -15,7 +15,7 @@ vault row must look like for the provider to be served.
 | cerebras | `cerebras` | `cerebras` | `cerebras` | `cerebras` | `https://api.cerebras.ai` |
 | cline-pass | none: credential `apikey:cline-pass` | `cline-pass` | `cline-pass` | — | `https://api.cline.bot` |
 | deepseek | `deepseek` | `deepseek` | `deepseek` | `deepseek` | `https://api.deepseek.com` |
-| fireworks | `fireworks-ai` | `fireworks-ai` | `fireworks-ai` | `fireworks` | `https://api.fireworks.ai` |
+| fireworks | `fireworks-ai` | `fireworks-ai` | `fireworks-ai` | `fireworks` | `https://api.fireworks.ai`, `https://us.api.fireworks.ai` |
 | inception | `inception` | `inception` | `inception` | — | `https://api.inceptionlabs.ai` |
 | kimi-coding | `kimi-code-plan-global` | `kimi-code-plan-global` | `kimi-code-plan-global` | `kimi-coding` | `https://api.kimi.com`, `https://api.kimi.ai` |
 | minimax-coding-plan | `minimax-coding-plan` | — | `minimax-coding-plan` | — | `https://api.minimax.io` |
@@ -196,6 +196,13 @@ Host rules that follow:
   `https://api.kimi.com/coding/v1` and Overseas
   `https://api.kimi.ai/coding/v1`. Only those two exact HTTPS origins are
   allowed; another scheme, port or Kimi subdomain is not.
+
+- **Fireworks AI has a second host for its US-routed models.** Fireworks'
+  [US-only serverless page](https://docs.fireworks.ai/serverless/us-only-serverless)
+  (read 2026-12-24) says to call `https://us.api.fireworks.ai` with a US
+  router id. In models.dev those models (`accounts/fireworks/routers/*-us`
+  and `*-us-spot`) carry that base URL themselves. Both exact HTTPS origins
+  are allowed.
 
 - **typesafe is OpenCode only.** Pi registers `typesafe` with its
   `typesafe-system-one` api, which never reaches the caller `fetch`, so the

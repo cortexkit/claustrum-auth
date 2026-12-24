@@ -160,7 +160,8 @@ export const supportedProviders: readonly ProviderEntry[] = [
       pi: 'fireworks',
     },
     class: 'A',
-    origins: ['https://api.fireworks.ai'],
+    // The US-routed models are served only from the second host.
+    origins: ['https://api.fireworks.ai', 'https://us.api.fireworks.ai'],
   },
   {
     service: 'inception',

@@ -269,7 +269,7 @@ test('each shipped origin is the provider API host, and no other host of it is a
     cerebras: ['https://api.cerebras.ai'],
     'cline-pass': ['https://api.cline.bot'],
     deepseek: ['https://api.deepseek.com'],
-    fireworks: ['https://api.fireworks.ai'],
+    fireworks: ['https://api.fireworks.ai', 'https://us.api.fireworks.ai'],
     inception: ['https://api.inceptionlabs.ai'],
     'kimi-coding': ['https://api.kimi.com', 'https://api.kimi.ai'],
     'minimax-coding-plan': ['https://api.minimax.io'],
@@ -618,6 +618,7 @@ test('the catalog a test host is given holds both the live and the fixture provi
   }
   expect(tableByService.get('fireworks')?.origins).toEqual([
     'https://api.fireworks.ai',
+    'https://us.api.fireworks.ai',
   ])
 })
 
