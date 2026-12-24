@@ -1,4 +1,6 @@
 import { expect, test } from 'bun:test'
+import { writeFile } from 'node:fs/promises'
+import path from 'node:path'
 import { harness, row } from '../../core/test/fakes.ts'
 import {
   fakeFirstRosterClock,
@@ -93,8 +95,9 @@ for (const outcome of ['landed', 'deadline', 'aborted'] as const) {
           outcome === 'deadline'
             ? {
                 name: 'ClaustrumRefusal',
-                code: 'no-vault-account',
-                message: 'claustrum-auth: no vault account for fixture-a.',
+                code: 'roster-pending',
+                message:
+                  "The vault hasn't listed its keys yet. Send the message again in a moment.",
               }
             : { name: 'AbortError' },
         )
@@ -149,3 +152,75 @@ test('a warm empty OpenCode 1 roster still discovers an account added after star
   expect(discoveries).toBe(1)
   expect(sends).toBe(1)
 })
+
+test.each([
+  [
+    'resting',
+    'accounts-not-ready',
+    'No fixture-a key is ready right now. Send the message again in a moment.',
+  ],
+  [
+    'failed',
+    'roster-pending',
+    "The vault hasn't listed its keys yet. Send the message again in a moment.",
+  ],
+  [
+    'unsaved',
+    'roster-unsaved',
+    "The vault's key list for fixture-a couldn't be saved on this computer, so nothing was sent. Send the message again in a moment.",
+  ],
+  [
+    'empty',
+    'no-vault-account',
+    'claustrum-auth: no vault account for fixture-a.',
+  ],
+] as const)(
+  'OpenCode 1 names the cause when no key can serve (%s) and sends nothing',
+  async (cause, code, message) => {
+    const h = await harness(
+      cause === 'empty' ? [] : [row('a')],
+      'opencode1',
+      undefined,
+      fixtureEntries,
+      { refresh: false },
+    )
+    if (cause === 'failed')
+      h.client.listScoped = async () => {
+        throw Object.assign(new Error('no'), { code: 'grant_denied' })
+      }
+    // A file where the plugin keeps its lists makes every save fail.
+    if (cause === 'unsaved') await writeFile(path.join(h.dir, 'rosters'), '')
+    if (cause === 'resting') {
+      await h.hub.refresh()
+      const limits = await h.limits(provider)
+      limits.beforeDispatch = async () => false
+    }
+    let sends = 0
+    const fetch = providerFetch({
+      provider,
+      entry: fixtureEntries[0],
+      consumer: h.consumer,
+      limits: () => h.limits(provider),
+      envNames: async () => [],
+      env: () => ({}),
+      discover: async () => {
+        await h.hub.refresh().catch(() => {})
+        return 'listed'
+      },
+      transport: async () => {
+        sends++
+        return new Response('unexpected')
+      },
+    })
+    const refused = fetch(url, {
+      headers: { authorization: `Bearer ${placeholderFor(provider)}` },
+    })
+    await expect(refused).rejects.toMatchObject({
+      name: 'ClaustrumRefusal',
+      code,
+      message,
+    })
+    expect(sends).toBe(0)
+    expect(h.reads).toEqual([])
+  },
+)

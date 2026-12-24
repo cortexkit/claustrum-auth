@@ -4,6 +4,8 @@ import {
   type ClaustrumDiscoveryHubOptions,
   type VaultRosterFile,
 } from '@cortexkit/common-auth/claustrum'
+import { rosterSources } from './first-roster.js'
+import { hasVaultHost } from './host.js'
 import { type AccountLimits, createAccountLimits } from './limits.js'
 import {
   classifyingFamily,
@@ -69,6 +71,10 @@ export function createCoreWithTable(
       }),
     ]),
   )
+  const active = async () =>
+    hasVaultHost() || ((await options.isCustodyActive?.()) ?? true)
+  for (const consumer of consumers.values())
+    rosterSources.set(consumer, { hub, active })
   const registries = new Map<string, Promise<AccountLimits>>()
   const limits = (provider: string) => {
     let current = registries.get(provider)

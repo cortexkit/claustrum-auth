@@ -14,7 +14,12 @@ export type Refusal =
   | 'credential-shadowed'
   | 'body-too-large'
   | 'redirect-limit'
+  // The vault has listed its keys, and none is usable for the provider.
   | 'no-vault-account'
+  | 'accounts-not-ready'
+  | 'roster-pending'
+  | 'roster-unsaved'
+  | 'vault-unreachable'
   | 'route-gone'
   | 'vault-mode-off'
   | 'consent-required'

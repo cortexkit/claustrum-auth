@@ -111,6 +111,37 @@ OpenCode 2 distinguishes these cases:
 
 > claustrum-auth plugin: the Claustrum vault no longer serves this account for deepseek; it was disabled, removed or changed after the plugin read it. Nothing was sent. Sign in with "Claustrum vault (claustrum-auth plugin)" again to pick up the vault's current accounts, or switch deepseek back to your own key.
 
+The first and the last mean that no key is there for the provider: the vault has
+listed its keys and none is usable, or it has withdrawn the one the request was
+going to use. Pi and OpenCode 1 say the same in their own words. A key that the
+vault marks as needing a new sign-in, because the provider refused it, counts as
+one more such case.
+
+When Thalamus started OpenCode 2 or Pi, these cases end the turn with one fixed
+sentence instead, which its apps recognise and answer with a sign-in:
+
+> The account for this agent needs a new sign-in. Sign in again, then send the message again.
+
+The plugin's own text then goes to the host's log, one line for each refused
+request. `/claustrum use` and the vault login keep their own texts.
+
+These mean something else, and a new sign-in doesn't help. Every host shows
+them, with and without Thalamus:
+
+> The vault hasn't listed its keys yet. Send the message again in a moment.
+
+The vault's first key list took longer than two seconds or was refused.
+
+> The vault's key list for deepseek couldn't be saved on this computer, so nothing was sent. Send the message again in a moment.
+
+The list arrived, but the plugin could not write it to its state folder, or
+another process held the file. Check the folder's permissions and free space.
+
+> No deepseek key is ready right now. Send the message again in a moment.
+
+The keys are there, but the plugin's record of their limits doesn't allow a send
+at this moment, for example because it is still being written.
+
 Check vault reachability first, then the host's enrollment, grant and the
 row's current enabled/active state. If the account changed, repeat the host's
 activation flow so it picks up the current roster. Do not re-enroll every

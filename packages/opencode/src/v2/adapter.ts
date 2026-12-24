@@ -28,6 +28,7 @@ import {
   selectRoutedKey,
   servingCallbacks,
   sharedCatalogTrust,
+  waitForFirstRoster,
 } from '@cortexkit/claustrum-auth-core'
 import type {
   ClaustrumScopedAttempt,
@@ -299,7 +300,7 @@ export interface VaultAdapterOptions {
   handshakes?: HandshakeState
   /**
    * This host's account mode, read fresh, so a refusal for want of an
-   * account can say that vault mode is off instead.
+   * account or a list can say that vault mode is off instead.
    */
   authority?: () => Promise<'host' | 'vault' | 'local' | 'unreadable'>
   /** Test seam; the published entry uses the process's shared check. */
@@ -389,18 +390,26 @@ export function createVaultAdapter(
     return undefined
   }
   // With vault mode turned off, the hub empties every roster at its next
-  // authority read, so "no account" would wrongly tell the user to grant one.
-  // Only this refusal path asks for the mode; a served request never does.
-  const noAccount = async () => {
+  // authority read, so any cause found in the roster would be the wrong one.
+  // Only a refusal asks for the mode; a served request never does.
+  const vaultOff = async () => {
     let mode: string | undefined
     try {
       mode = await options.authority?.()
     } catch {}
-    return new Error(
-      mode === undefined || mode === 'vault' || mode === 'host'
-        ? noAccountText(options.provider)
-        : vaultOffText(options.provider),
+    return mode !== undefined && mode !== 'vault' && mode !== 'host'
+  }
+  const unserved = async (error: unknown) => {
+    if (
+      error instanceof ClaustrumAuthError &&
+      (error.code === 'no-vault-account' ||
+        error.code === 'accounts-not-ready' ||
+        error.code === 'roster-pending' ||
+        error.code === 'roster-unsaved') &&
+      (await vaultOff())
     )
+      return refuse(new ClaustrumAuthError('vault-mode-off'))
+    return refuse(error)
   }
   return {
     providerID: options.provider,
@@ -442,8 +451,21 @@ export function createVaultAdapter(
       signal?.throwIfAborted()
       if (!consumer) {
         if (input.phase === 'retry') return undefined
-        throw await noAccount()
+        // The host's catalog doesn't hold this provider, so the vault's list
+        // says nothing about it and Thalamus must not ask for a new sign-in.
+        throw new Error(
+          (await vaultOff())
+            ? vaultOffText(options.provider)
+            : noAccountText(options.provider),
+        )
       }
+      if (input.phase === 'request')
+        try {
+          await waitForFirstRoster(consumer, signal)
+        } catch (error) {
+          signal?.throwIfAborted()
+          throw await unserved(error)
+        }
       const limits = await options.limits?.(signal)
       signal?.throwIfAborted()
       const candidates: LimitCandidate[] = limits
@@ -478,7 +500,7 @@ export function createVaultAdapter(
       signal?.throwIfAborted()
       if (!candidates.length) {
         if (input.phase === 'retry') return undefined
-        throw await noAccount()
+        throw await unserved(new ClaustrumAuthError('no-vault-account'))
       }
       const failed = input.rerouteFrom
       const attempted = candidates.find(
@@ -616,12 +638,13 @@ export function createVaultAdapter(
       if (!consumer) throw new Error(noAccountText(options.provider))
       const limits = await options.limits?.(signal)
       signal?.throwIfAborted()
-      if (!routed && limits && !(await limits.beforeDispatch(accountId)))
-        throw await noAccount()
-      signal?.throwIfAborted()
-      const observation = limits?.observe(accountId)
+      let observation: LimitObservation | undefined
       let receipt: ClaustrumScopedAttempt
       try {
+        if (!routed && limits && !(await limits.beforeDispatch(accountId)))
+          throw new ClaustrumAuthError('accounts-not-ready')
+        signal?.throwIfAborted()
+        observation = limits?.observe(accountId)
         receipt = await consumer.authorize(
           accountId,
           signal,
@@ -631,7 +654,7 @@ export function createVaultAdapter(
         if (routed && receipt.credentialId !== routed.credentialId)
           throw new ClaustrumAuthError('routing-no-answer')
       } catch (error) {
-        throw refuse(error)
+        throw await unserved(error)
       }
       if (options.handshakes)
         rememberServed(options.handshakes, key, receipt.accessToken)
@@ -723,7 +746,7 @@ export function createVaultAdapter(
         )
         signal.throwIfAborted()
       } catch (error) {
-        throw refuse(error)
+        throw await unserved(error)
       }
       if (!served) return undefined
       if (

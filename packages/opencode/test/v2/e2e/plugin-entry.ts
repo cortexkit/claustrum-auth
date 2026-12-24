@@ -167,7 +167,13 @@ const client: ClaustrumScopedClient = {
   close() {},
 }
 
-async function mode(): Promise<'vault' | 'local'> {
+// Thalamus sets the marker and offers the vault to the plugin in this process.
+const thalamus = env('CORTEXKIT_VAULT_HOST') === 'thalamus'
+if (thalamus)
+  Reflect.set(globalThis, Symbol.for('cortexkit.vault'), () => client)
+
+async function mode(): Promise<'host' | 'vault' | 'local'> {
+  if (thalamus) return 'host'
   try {
     const response = await fetch(`${VAULT}/mode`, { method: 'POST' })
     return ((await response.json()) as { result: 'vault' | 'local' }).result

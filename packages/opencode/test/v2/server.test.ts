@@ -1364,7 +1364,7 @@ for (const hosted of ['missing', 'relay'] as const) {
       )
       await expect(
         send(host, 'fixture-a', post(`${origin}/v1`, bearer('fixture-a'))),
-      ).rejects.toThrow('no vault account for fixture-a')
+      ).rejects.toThrow('could not be reached')
       expect(vault.reads).toEqual([])
     } else {
       expect(await login(host, 'fixture-a')).toMatchObject({

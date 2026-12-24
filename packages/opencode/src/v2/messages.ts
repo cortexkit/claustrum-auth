@@ -1,6 +1,8 @@
 import {
+  accountRefusalText,
   ClaustrumAuthError,
   routingRefusalText,
+  signInText,
 } from '@cortexkit/claustrum-auth-core'
 import { ClaustrumCredentialError } from '@cortexkit/common-auth/claustrum'
 
@@ -71,8 +73,8 @@ function refusalText(
   provider: string,
   origins: readonly string[],
 ) {
-  const routing = routingRefusalText(code)
-  if (routing) return routing
+  const shared = routingRefusalText(code) ?? accountRefusalText(code, provider)
+  if (shared) return shared
   switch (code) {
     case 'origin-refused':
       return originText(provider, origins)
@@ -90,6 +92,8 @@ function refusalText(
       return routeGoneText(provider)
     case 'vault-mode-off':
       return vaultOffText(provider)
+    case 'vault-unreachable':
+      return unreachableText(provider)
     default:
       return `claustrum-auth plugin: the request for ${provider} was refused (${code}).`
   }
@@ -112,6 +116,8 @@ function refusalOf(error: unknown): Refusal | undefined {
 
 /**
  * Replaces any error raised while serving an owned request with a fixed text.
+ * Call it once per refused request: a missing or withdrawn key is also logged
+ * when Thalamus started the host.
  * The original is dropped on purpose: a vault or transport error may carry
  * material this host must never show.
  */
@@ -127,11 +133,15 @@ export function servingError(
   const code = refusalOf(error)
   if (code) {
     const fixed = new ClaustrumAuthError(code)
-    fixed.message = refusalText(code, provider, origins)
+    fixed.message = signInText(code, refusalText(code, provider, origins))
     return fixed
   }
   if (error instanceof ClaustrumCredentialError)
-    return new Error(vaultRefusedText(provider))
+    return new Error(
+      error.code === 'needs_reauth'
+        ? signInText('key-refused', vaultRefusedText(provider))
+        : vaultRefusedText(provider),
+    )
   if (error instanceof Error && error.name === 'AbortError') return error
   return new Error(
     `claustrum-auth plugin: the request for ${provider} could not be served from the vault.`,
@@ -152,8 +162,10 @@ function vaultFailureText(error: unknown, provider: string) {
 
   if (kind === 'unavailable') return unreachableText(provider)
   if (kind === 'not-active') return vaultOffText(provider)
-  if (kind === 'route-unavailable') return routeGoneText(provider)
-  if (kind === 'route-declined') return noAccountText(provider)
+  if (kind === 'route-unavailable')
+    return signInText('route-gone', routeGoneText(provider))
+  if (kind === 'route-declined')
+    return signInText('no-vault-account', noAccountText(provider))
   return undefined
 }
 

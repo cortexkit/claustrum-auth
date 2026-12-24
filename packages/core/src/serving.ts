@@ -82,7 +82,7 @@ export function servingCallbacks(
       if (!route) throw new ClaustrumAuthError('no-vault-account')
       const limits = await options.limits?.()
       if (!routingAdmitted && limits && !(await limits.beforeDispatch(route)))
-        throw new ClaustrumAuthError('no-vault-account')
+        throw new ClaustrumAuthError('accounts-not-ready')
       const observation = limits?.observe(route)
       const receipt = await options.consumer.authorize(route, signal)
       try {

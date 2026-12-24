@@ -16,6 +16,14 @@ import { placeholderFor } from './placeholder.js'
 // an exhausted first-roster deadline suppresses the on-demand discovery.
 const firstRosterTimeout = Symbol.for('claustrum-auth:first-roster-timeout')
 
+// The refusals for want of a usable key, which another discovery may change.
+const discoverable = new Set([
+  'no-vault-account',
+  'accounts-not-ready',
+  'roster-pending',
+  'roster-unsaved',
+])
+
 // A local refusal the user sees as the request's error. Its message is one of
 // the fixed texts in messages.ts and never carries request data or a secret.
 export class ClaustrumRefusal extends Error {
@@ -45,7 +53,7 @@ export interface ProviderFetchOptions {
   rateLimitMarks?: Map<string, number>
   limits?: () => Promise<AccountLimits>
   platform?: NodeJS.Platform
-  // Asked when an owned request finds no vault account: is vault mode off,
+  // Asked when an owned request finds no usable key: is vault mode off,
   // does a discovery fail because the vault is unreachable, or did one just
   // succeed? A process that has never listed (a vault down since start) then
   // reports the outage instead of an empty roster.
@@ -167,7 +175,7 @@ export function providerFetch(options: ProviderFetchOptions): CoreFetch {
     } catch (error) {
       if (
         !(error instanceof ClaustrumRefusal) ||
-        error.code !== 'no-vault-account' ||
+        !discoverable.has(error.code) ||
         error.cause === firstRosterTimeout ||
         !options.discover
       )
@@ -188,7 +196,11 @@ export function providerFetch(options: ProviderFetchOptions): CoreFetch {
             options.provider,
           ),
         )
-      if (replayable && options.consumer.routingRows().length)
+      // A list that arrived only now is asked again even when it is empty, so
+      // the refusal names a missing key instead of a missing list.
+      const listed =
+        error.code.startsWith('roster-') && options.consumer.snapshot?.()
+      if (replayable && (listed || options.consumer.routingRows().length))
         return await attempt(input, init)
       throw error
     }

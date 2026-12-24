@@ -592,7 +592,7 @@ test('owned empty and inactive providers refuse locally but remain registered', 
   })
   await expect(
     fetch('https://fixture.invalid', { headers: bearer }),
-  ).rejects.toMatchObject({ code: 'no-vault-account' })
+  ).rejects.toMatchObject({ code: 'vault-mode-off' })
   expect(h.reads).toEqual([])
 })
 

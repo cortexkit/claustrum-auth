@@ -20,6 +20,7 @@ import {
   piEnrollment,
   SlotQueue,
   sharedCatalogTrust,
+  signInText,
   startupRefusal,
   startupStep,
   startupSync,
@@ -135,6 +136,8 @@ function refusalCode(error: unknown): string | undefined {
   const code = (error as { code?: unknown }).code
   if (error.name === 'ClaustrumAuthError' && typeof code === 'string')
     return code
+  if (error.name === 'ClaustrumCredentialError' && code === 'needs_reauth')
+    return 'key-refused'
   if (error.name === 'ClaustrumUnreachableError') return 'vault-unreachable'
   if (error.name === 'ClaustrumConsumerError') return 'vault-refused'
   return undefined
@@ -542,7 +545,7 @@ class PiRuntime {
         if (code)
           return refusalResponse(
             code,
-            refusalText(code, served.provider, served.entry),
+            signInText(code, refusalText(code, served.provider, served.entry)),
           )
         throw error
       }

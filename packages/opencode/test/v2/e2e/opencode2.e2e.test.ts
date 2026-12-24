@@ -27,6 +27,7 @@ import {
   hostEnrollmentPaths,
 } from '@cortexkit/common-auth/claustrum'
 import { placeholderSecret } from '@cortexkit/common-auth/opencode2'
+import { SIGN_IN_REQUIRED_MESSAGE } from '@cortexkit/common-auth/routing-accessor'
 import {
   claudeCodeFields,
   codexHeaders,
@@ -633,6 +634,39 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
       )
     })
   }
+  test("under Thalamus a turn ends with exactly the shared sign-in sentence when the vault's list has no key for the provider", async () => {
+    await scenario(
+      [{ id: 'b1', providerIds: ['fixture-b'] }],
+      async (run) => {
+        expect((await run.login('fixture-a')).exit).toBe(0)
+        const { output } = await run.turn('fixture-a')
+        // The host's JSON events, where the sentence must stand alone: a text
+        // around it would keep Thalamus from recognising it.
+        const shown: string[] = []
+        const visit = (value: unknown) => {
+          if (typeof value === 'string') shown.push(value)
+          else if (value && typeof value === 'object')
+            for (const inner of Object.values(value)) visit(inner)
+        }
+        for (const line of output.split('\n'))
+          if (line.startsWith('{')) visit(JSON.parse(line))
+        const sentences = shown.filter((text) =>
+          text.includes(SIGN_IN_REQUIRED_MESSAGE),
+        )
+        expect(sentences.length).toBeGreaterThan(0)
+        expect(new Set(sentences)).toEqual(new Set([SIGN_IN_REQUIRED_MESSAGE]))
+        expect(output).not.toContain('no vault account')
+        await run.logged('no vault account for fixture-a')
+        expect(run.mock.records).toEqual([])
+        expect(run.vault.reads).toEqual([])
+      },
+      {
+        beforeStart: async (run) => {
+          run.env.CORTEXKIT_VAULT_HOST = 'thalamus'
+        },
+      },
+    )
+  })
   test('a model list withdrawn between turns ends the next HTTP and WebSocket turns with the fixed text and sends nothing', async () => {
     let trustFile = ''
     const writeTrust = (state: 'verified' | 'withdrawn') =>

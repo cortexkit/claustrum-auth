@@ -486,10 +486,7 @@ test('non-hosted Pi keeps the existing consent prompt for an empty slot', async 
 
 test('hosted Pi without a relay refuses an owned turn without falling back to a native key', async () => {
   const { message, sends } = await servedTurn({ hosted: 'missing' })
-  expect(message).toContain(
-    'the Claustrum vault has no usable account for fixture-a',
-  )
-  expect(message).toContain('sign in to fixture-a again in Pi')
+  expect(message).toContain('the Claustrum vault could not be reached')
   expect(sends).toBe(0)
 })
 

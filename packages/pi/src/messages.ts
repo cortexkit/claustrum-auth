@@ -1,4 +1,5 @@
 import {
+  accountRefusalText,
   command,
   type ProviderEntry,
   routingRefusalText,
@@ -16,8 +17,8 @@ export function refusalText(
   provider: string,
   entry: ProviderEntry,
 ): string {
-  const routing = routingRefusalText(code)
-  if (routing) return routing
+  const shared = routingRefusalText(code) ?? accountRefusalText(code, provider)
+  if (shared) return shared
   switch (code) {
     case 'placement-refused':
       return `${refused} this model's request carries the ${provider} vault placeholder outside the Authorization header, and vault keys are only sent as Authorization: Bearer. ${nothingSent}`
@@ -41,6 +42,7 @@ export function refusalText(
       return `${refused} the vault has no account id for this ${provider} key on this computer yet, so the key can't be used here. ${nothingSent}`
     case 'account-path-invalid':
       return `${refused} the request path for ${provider} has no account segment the plugin can fill. ${nothingSent}`
+    case 'key-refused':
     case 'vault-refused':
       return `${refused} the Claustrum vault did not serve a key for ${provider}. Check its accounts in the vault, or ${releaseAndSignIn(provider)}. ${nothingSent}`
     default:

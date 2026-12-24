@@ -234,6 +234,14 @@ export function createFetch(options: FetchOptions): CoreFetch {
             ? ownDecision.account.accountId
             : rows.find((row) => row.admitted && row.placementEligible)?.account
                 .accountId
+        // Refuse before asking routing, which could only answer that none of
+        // zero candidates can serve and would hide why there are none.
+        if (!pending && !rows.some((row) => row.admitted))
+          throw new ClaustrumAuthError(
+            rows.some((row) => rejected.has(row.account.accountId))
+              ? 'accounts-not-ready'
+              : 'no-vault-account',
+          )
         // Another account's turn is a new model request, so it is checked
         // before routing is asked for that account.
         if (pending && trust.enabled) await trust.assertTrusted()
@@ -249,8 +257,6 @@ export function createFetch(options: FetchOptions): CoreFetch {
         )
         routedAttempt = routed !== undefined
         const routedId = routed?.routeId
-        if (!pending && !rows.some((row) => row.admitted))
-          throw new ClaustrumAuthError('no-vault-account')
         // Keep a failed provider response readable until a replacement send
         // is committed, so a vault roster reload cannot turn a retry into a
         // fresh-request refusal instead of returning the provider's response.

@@ -1,3 +1,4 @@
+export { accountRefusalText, signInText } from './account-refusals.js'
 export type {
   ActivationEffect,
   ActivationEvent,
@@ -29,7 +30,7 @@ export {
 } from './cloudflare.js'
 export type { CoreFetch, FetchOptions } from './fetch.js'
 export { createFetch, maxBodyBytes } from './fetch.js'
-export { waitForRosterDiscovery } from './first-roster.js'
+export { waitForFirstRoster, waitForRosterDiscovery } from './first-roster.js'
 export { hasVaultHost } from './host.js'
 export type {
   AccountLimits,
