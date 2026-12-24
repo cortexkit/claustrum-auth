@@ -43,15 +43,21 @@ import {
   vaultAuthority,
 } from '@cortexkit/common-auth/claustrum'
 import { openPiSlot, type PiSlot } from '@cortexkit/common-auth/pi-slot'
-import type {
-  Api,
-  AssistantMessageEventStream,
-  Model,
-  Provider,
-  SimpleStreamOptions,
-  TranscriptContext,
+import {
+  type Api,
+  type AssistantMessageEventStream,
+  lazyStream,
+  type Model,
+  type Provider,
+  type SimpleStreamOptions,
+  type TranscriptContext,
 } from '@earendil-works/pi-ai'
-import { getModels, streamSimple } from '@earendil-works/pi-ai/compat'
+import {
+  getApiProvider,
+  getApiProviders,
+  getModels,
+  streamSimple,
+} from '@earendil-works/pi-ai/compat'
 import {
   type ExtensionAPI,
   type ExtensionContext,
@@ -80,7 +86,11 @@ import {
   type ServedApi,
   servedApis,
 } from './models.js'
-import { refusalResponse, streamWithRefusals } from './refusal-stream.js'
+import {
+  refusalResponse,
+  type StreamStart,
+  streamWithRefusals,
+} from './refusal-stream.js'
 
 export type ClaustrumCore = ReturnType<typeof createCore>
 export interface PiExtensionOptions {
@@ -119,6 +129,9 @@ interface Served {
   // The provider as Pi composed it while it was not owned, for one that needs
   // a whole provider registered (`#ownedProvider`).
   composed?: Provider
+  // The whole provider registered while the vault does not own it, with the
+  // model list's trust check in front of every api (`#registerChecked`).
+  checked?: Provider
   marks: Map<string, number>
   lastEnter?: 'entered' | 'failed' | 'incomplete'
   lastExit?: 'cleared' | 'nothing-to-do'
@@ -359,7 +372,18 @@ class PiRuntime {
       mirror || form === 'owned'
         ? ownedModels(served.models, composed ? served.apis : [api])
         : undefined
+    served.checked = undefined
     startupSync('pi-register', () => {
+      // Provider settings name one api, so on their own they put the trust
+      // check in front of that one only. A mirrored provider needs no more: its
+      // models are the plugin's own, all on that api. Settings from another
+      // extension must stay: a whole provider would drop them, and with them
+      // headers, or even the address, of a person's own requests.
+      const checkAll =
+        this.#trust.enabled &&
+        form === 'available' &&
+        !mirror &&
+        !this.#ctx.modelRegistry.getRegisteredProviderConfig(served.provider)
       if (composed) {
         this.#pi.registerProvider(this.#ownedProvider(served, composed))
         return
@@ -378,6 +402,7 @@ class PiRuntime {
           : {}),
         ...(models ? { models } : {}),
       })
+      if (checkAll) this.#registerChecked(served)
     })
     const modelSet = models
       ?.map((model) => JSON.stringify(model))
@@ -385,6 +410,56 @@ class PiRuntime {
       .join('\n')
     served.registered = form
     served.registeredModels = modelSet
+  }
+
+  // Registers what Pi composed from the plugin's settings again as a whole
+  // provider, with the trust check in front of its streams and everything else
+  // handed on: models, logins, catalog refresh and the streams themselves.
+  #registerChecked(served: Served) {
+    const composed = this.#ctx.modelRegistry.getProvider(served.provider)
+    if (!composed) return
+    served.checked = {
+      ...composed,
+      // Pi sends a model on an api missing here to pi-ai directly. A
+      // models.json edited later can add a model on any of them.
+      chatApis: getApiProviders().map(({ api }) => api),
+      stream: (model, context, options) =>
+        this.#trusted(model, options as SimpleStreamOptions, (checked) =>
+          composed.stream(model, context, checked as typeof options),
+        ),
+      streamSimple: (model, context, options) =>
+        this.#trusted(model, options, (checked) =>
+          composed.streamSimple(model, context, checked),
+        ),
+    }
+    this.#pi.registerProvider(served.checked)
+  }
+
+  // Pi drops the checked provider when another extension registers the same
+  // provider later. That extension's settings then stay as they are, with the
+  // plugin's added only where they leave a field out: the merge Pi makes when
+  // the plugin has registered settings alone. Another extension's whole
+  // provider replaces the plugin's settings too, so it is left alone.
+  #yieldReplaced() {
+    const registry = this.#ctx.modelRegistry
+    for (const served of this.served.values()) {
+      const { provider, checked } = served
+      if (!checked) continue
+      const native = registry.getRegisteredNativeProvider(provider)
+      if (native === checked) continue
+      served.checked = undefined
+      if (native) continue
+      const settings = registry.getRegisteredProviderConfig(provider)
+      if (!settings) this.#register(served, 'available')
+      else if (!settings.streamSimple)
+        startupSync('pi-register', () =>
+          this.#pi.registerProvider(provider, {
+            api: settings.api ?? served.apis[0],
+            streamSimple: (model, context, options) =>
+              this.stream(served, model, context, options),
+          }),
+        )
+    }
   }
 
   // An extension's provider settings name one api and can't change when Pi
@@ -402,6 +477,14 @@ class PiRuntime {
     const models = offered(served.models)
     const stream: Provider['streamSimple'] = (model, context, options) =>
       this.stream(served, model, context, options)
+    // A key given to Pi for one run (`--api-key`) wins over the placeholder and
+    // makes models.json models on other apis usable. Pi hands those to pi-ai
+    // itself, so under the trust check they come here and get handed on after.
+    const { enabled } = this.#trust
+    const unserved = (model: Model<Api>) =>
+      enabled && !apis.some((api) => api === model.api)
+        ? getApiProvider(model.api)
+        : undefined
     return {
       id: served.provider,
       name: composed.name,
@@ -420,7 +503,7 @@ class PiRuntime {
               : login?.resolve(input),
         },
       },
-      chatApis: apis,
+      chatApis: enabled ? getApiProviders().map(({ api }) => api) : apis,
       getModels: () => models,
       getAllModels: () => models,
       // Pi adds models.json models to this list again. One on another api would
@@ -429,9 +512,22 @@ class PiRuntime {
         credential?.type === 'api_key' && credential.key === served.placeholder
           ? offered(listed)
           : listed,
-      stream: (model, context, options) =>
-        stream(model, context, options as SimpleStreamOptions),
-      streamSimple: stream,
+      stream: (model, context, options) => {
+        const api = unserved(model)
+        return api
+          ? this.#trusted(model, options as SimpleStreamOptions, (checked) =>
+              api.stream(model, context, checked),
+            )
+          : stream(model, context, options as SimpleStreamOptions)
+      },
+      streamSimple: (model, context, options) => {
+        const api = unserved(model)
+        return api
+          ? this.#trusted(model, options, (checked) =>
+              api.streamSimple(model, context, checked),
+            )
+          : stream(model, context, options)
+      },
     }
   }
 
@@ -441,16 +537,15 @@ class PiRuntime {
     context: TranscriptContext,
     options?: SimpleStreamOptions,
   ): AssistantMessageEventStream {
+    const start: StreamStart = (options) =>
+      streamSimple(model, context, options)
     // Only the plugin's own placeholder is owned. A user's key, an env key or a
     // runtime override goes to pi-ai exactly as Pi resolved it.
     if (options?.apiKey !== served.placeholder) {
-      if (!this.#trust.enabled) return streamSimple(model, context, options)
-      // The model list's trust covers these requests too. Checking in fetch
-      // also covers each retry the provider's SDK makes.
-      const inner = options?.fetch ?? globalThis.fetch
-      const checked: CoreFetch = async (input, init) =>
-        (await this.#untrusted()) ?? inner(input, init)
-      return streamWithRefusals(model, context, options ?? {}, checked)
+      // The model list's trust covers these requests too.
+      return this.#trust.enabled
+        ? this.#trusted(model, options, start)
+        : start(options)
     }
     const sessionId =
       options.sessionId ?? this.#ctx.sessionManager?.getSessionId()
@@ -464,16 +559,13 @@ class PiRuntime {
     const inner = (options.fetch ?? globalThis.fetch) as CoreFetch
     if (!hasBillingAccessor())
       return streamWithRefusals(
-        model,
-        context,
         options,
         this.ownedFetch(served, inner, undefined, routing),
+        start,
       )
     let current: BillingAttempt | undefined
     let attempt = 0
     const stream = streamWithRefusals(
-      model,
-      context,
       options,
       this.ownedFetch(
         served,
@@ -495,12 +587,37 @@ class PiRuntime {
         },
         routing,
       ),
+      start,
     )
     void stream.result().then(
       (message) => current?.piEnd(message.responseId, message.stopReason),
       () => current?.end(),
     )
     return stream
+  }
+
+  // A stream that starts, and sends each request, only while the model list is
+  // trusted. The check before the start covers an api that never uses the fetch
+  // it is given; the one in fetch covers each retry the provider's SDK makes.
+  #trusted(
+    model: Model<Api>,
+    options: SimpleStreamOptions | undefined,
+    start: StreamStart,
+  ): AssistantMessageEventStream {
+    return lazyStream(
+      model,
+      async () => {
+        await this.#trust.assertTrusted()
+        // pi-ai's Bedrock stream fails when it is given a fetch.
+        if (model.api === 'bedrock-converse-stream') return start(options)
+        const inner = options?.fetch ?? globalThis.fetch
+        const checked: CoreFetch = async (input, init) =>
+          (await this.#untrusted()) ?? inner(input, init)
+        return streamWithRefusals(options ?? {}, checked, start)
+      },
+      undefined,
+      options?.signal,
+    )
   }
 
   // The answer to a request the model list's trust check blocks, if it does.
@@ -583,6 +700,7 @@ class PiRuntime {
     this.#syncing = true
     let modelsChanged = false
     try {
+      this.#yieldReplaced()
       const authority = await this.#authority()
       if (authority !== 'unreadable') {
         const notLocal = authority !== 'local'

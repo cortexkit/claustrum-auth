@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import type { AssistantMessageEventStream } from '@earendil-works/pi-ai'
+import type { Api, Model, SimpleStreamOptions } from '@earendil-works/pi-ai'
 import { isRetryableAssistantError } from '@earendil-works/pi-ai/compat'
 import type {
   ExtensionAPI,
@@ -17,6 +17,7 @@ import { installVaultHost } from '../../core/test/host.ts'
 import { routing } from '../../core/test/routing-fixtures.ts'
 import { createTestCore } from '../../core/test-entry.ts'
 import { createPiExtension, placeholderKey } from '../src/extension.ts'
+import { fakeRegistry } from './fake-registry.ts'
 import { agentDir } from './harness.ts'
 
 const provider = 'fixture-a'
@@ -32,7 +33,9 @@ async function piWorld(file: Parameters<typeof trustFile>[0], launch?: string) {
     flags: { [provider]: { consented: true } },
   })
   setTestEnv('PI_CODING_AGENT_DIR', agent.agent)
-  let registered: Record<string, unknown> | undefined
+  const registry = fakeRegistry(() => [
+    { provider, id: 'm', api: 'openai-completions' },
+  ])
   const handlers: Record<
     string,
     (event: unknown, ctx: unknown) => Promise<void>
@@ -49,16 +52,10 @@ async function piWorld(file: Parameters<typeof trustFile>[0], launch?: string) {
       handlers[name] = handler
     },
     registerCommand() {},
-    unregisterProvider() {},
-    registerProvider(_name: string, value: Record<string, unknown>) {
-      registered = value
-    },
+    ...registry.pi,
   } as unknown as ExtensionAPI)
   const context = {
-    modelRegistry: {
-      getAll: () => [{ provider, id: 'm', api: 'openai-completions' }],
-      refresh: async () => {},
-    },
+    modelRegistry: registry.modelRegistry,
     ui: { notify() {} },
     cwd: process.cwd(),
     sessionManager: { getSessionId: () => 'pi-session' },
@@ -72,9 +69,7 @@ async function piWorld(file: Parameters<typeof trustFile>[0], launch?: string) {
     apiKey: string,
     options: { cacheRetention?: 'none'; reply?: () => Promise<Response> } = {},
   ) => {
-    const start = registered?.streamSimple as
-      | ((...args: unknown[]) => AssistantMessageEventStream)
-      | undefined
+    const start = registry.streamSimple()
     if (!start) throw new Error('missing registered stream')
     const stream = start(
       {
@@ -83,12 +78,11 @@ async function piWorld(file: Parameters<typeof trustFile>[0], launch?: string) {
         api: 'openai-completions',
         baseUrl: 'https://fixture.invalid/v1',
         input: ['text'],
-        output: ['text'],
         reasoning: false,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: 128000,
         maxTokens: 100,
-      },
+      } as Model<Api>,
       { messages: [] },
       {
         apiKey,
@@ -98,7 +92,7 @@ async function piWorld(file: Parameters<typeof trustFile>[0], launch?: string) {
           sent.push(new Request(input, init).headers.get('authorization') ?? '')
           return options.reply?.() ?? new Response('data: [DONE]\n\n')
         },
-      },
+      } as SimpleStreamOptions,
     )
     return stream.result()
   }

@@ -72,6 +72,13 @@ When the plugin can't read the list's state, it reports:
 Both are final; the host does not retry them. The plugin logs one line when the
 reason changes. Hosts started without Thalamus never run this check.
 
+On Pi the check covers every model of a provider the plugin serves, whichever
+API the model uses. The exception is a provider another Pi extension registers
+settings for: those stay in force, and requests with your own key are then
+checked on one API at most. Also, while an agent runs under this check,
+something you remove from `models.json` stays in effect until you restart Pi;
+additions and changes still apply.
+
 ### Wrong origin or credential placement
 
 On OpenCode 1, a changed base URL can produce:

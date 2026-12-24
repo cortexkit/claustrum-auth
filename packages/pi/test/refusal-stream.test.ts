@@ -47,6 +47,7 @@ import { createTestCore } from '../../core/test-entry.ts'
 import { createPiExtension, placeholderKey } from '../src/extension.ts'
 import { refusalText } from '../src/messages.ts'
 import { mirroredModels } from '../src/models.ts'
+import { fakeRegistry } from './fake-registry.ts'
 import { agentDir, unenroll } from './harness.ts'
 
 const apis = [
@@ -126,7 +127,7 @@ async function world(
     string,
     (event: unknown, ctx: unknown) => Promise<void>
   > = {}
-  let registered: StreamSimple | undefined
+  const registry = fakeRegistry(() => (entry.mirror ? [] : [model]))
   let core: ReturnType<typeof createTestCore> | undefined
   createPiExtension({
     createCore: (options) => {
@@ -141,16 +142,10 @@ async function world(
       handlers[name] = handler
     },
     registerCommand() {},
-    unregisterProvider() {},
-    registerProvider(_name: string, value: { streamSimple: StreamSimple }) {
-      registered = value.streamSimple
-    },
+    ...registry.pi,
   } as unknown as ExtensionAPI)
   const context = {
-    modelRegistry: {
-      getAll: () => (entry.mirror ? [] : [model]),
-      refresh: async () => {},
-    },
+    modelRegistry: registry.modelRegistry,
     ui: { notify() {} },
     cwd: process.cwd(),
     sessionManager: { getSessionId: () => 'pi-session' },
@@ -213,6 +208,7 @@ async function world(
     options: turnOptions,
     direct: (options: SimpleStreamOptions) => turn(streamSimple, options),
     served: (options: SimpleStreamOptions) => {
+      const registered = registry.streamSimple()
       if (!registered) throw new Error('missing registered stream')
       return turn(registered, options)
     },

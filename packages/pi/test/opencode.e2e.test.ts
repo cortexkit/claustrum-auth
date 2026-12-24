@@ -5,6 +5,11 @@ import { describe, expect, setDefaultTimeout, test } from 'bun:test'
 import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
+  launchId,
+  trustFile,
+  withdrawnText,
+} from '../../core/test/catalog-trust-fixture.ts'
+import {
   replaysHistory,
   serviceShape,
   serviceText,
@@ -46,7 +51,11 @@ const billingPreload = path.join(
 
 async function world(
   provider: Service,
-  options: { auth?: Record<string, unknown>; billing?: boolean } = {},
+  options: {
+    auth?: Record<string, unknown>
+    billing?: boolean
+    env?: Record<string, string>
+  } = {},
 ) {
   const mock = await mockProvider()
   const fleetId = provider === 'fireworks' ? 'fireworks-ai' : provider
@@ -77,7 +86,7 @@ async function world(
           extensions: [billingPreload],
           env: { CLAUSTRUM_AUTH_E2E_BILLING: billing },
         }
-      : {}),
+      : { env: options.env }),
   })
   const models = async () => {
     const listed = await pi.command({ type: 'get_available_models' })
@@ -267,4 +276,156 @@ describe.skipIf(!e2e)('services with several apis on the real Pi host', () => {
       expect(vault.reads).toEqual([])
     },
   )
+
+  // Thalamus names the file with the model list's state to the hosts it starts.
+  const checkedBy = (file: string) => ({
+    CORTEXKIT_MODEL_FACTS_TRUST: file,
+    CORTEXKIT_MODEL_FACTS_TRUST_ID: launchId,
+  })
+  // Longer than a host goes on using the state it last read.
+  const untilRead = () => Bun.sleep(1_500)
+
+  test("a withdrawn model list stops a person's own key on every api, and the check changes nothing before", async () => {
+    const provider = 'opencode-go'
+    const mock = await mockProvider()
+    const vault = await fakeVault([row('k1', provider)])
+    const agent = await agentDir({
+      models: {
+        [provider]: {
+          baseUrl: `${mock.origin}/service`,
+          models: [{ id: 'elsewhere', api: 'mistral-conversations' }],
+        },
+      },
+      auth: { [provider]: { type: 'api_key', key: 'user-own-key' } },
+    })
+    await writeFile(path.join(agent.home, toolPath), `${toolResult}\n`)
+    const trust = await trustFile({ state: 'verified' })
+    const apis = [...apisOf(provider), 'mistral-conversations'] as const
+
+    const run = async (name: string, env?: Record<string, string>) => {
+      const registrations = path.join(agent.home, `${name}.jsonl`)
+      const pi = await startPi({
+        agent,
+        mock,
+        vault,
+        config: { shipped: true, registrations },
+        env,
+      })
+      const listed = await pi.command({ type: 'get_available_models' })
+      const models = (
+        (listed?.models ?? []) as {
+          provider: string
+          id: string
+          api: string
+        }[]
+      ).filter((model) => model.provider === provider)
+      const turns = []
+      for (const api of apis) {
+        const model = models.find((item) => item.api === api)
+        if (!model) throw new Error(`no ${api} model`)
+        await pi.command({ type: 'new_session' })
+        const from = mock.seen.length
+        const recorded = pi.records.length
+        const turn = await pi.turn(provider, model.id, `Read ${toolPath}.`)
+        const sent = mock.seen.slice(from)
+        expect({ api, sent: sent.length > 0 }).toEqual({ api, sent: true })
+        for (const request of sent)
+          expect(JSON.stringify(request.headers)).toContain('user-own-key')
+        turns.push({
+          api,
+          turn,
+          sent,
+          events: pi.records
+            .slice(recorded)
+            .filter((record) => record.type !== 'response')
+            .map((record) => [
+              record.type,
+              (record.assistantMessageEvent as { type?: string } | undefined)
+                ?.type,
+            ]),
+        })
+      }
+      const seen = JSON.stringify({ models, turns })
+        // Pi draws these anew for each session and turn.
+        .replace(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/gu, 'uuid')
+        // pi-ai puts the current time in the id of a Google tool call.
+        .replace(/\bread_\d+_\d+\b/gu, 'read-call')
+      const registered = (await readFile(registrations, 'utf8'))
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { name: string; models: unknown })
+        .filter((entry) => entry.name === provider)
+      return { pi, models, registered, seen: JSON.parse(seen) }
+    }
+
+    const plain = await run('plain')
+    await plain.pi.stop()
+    const checked = await run('checked', checkedBy(trust.file))
+    expect(checked.seen).toEqual(plain.seen)
+    // Without Thalamus the plugin registers its settings alone, as Pi's
+    // provider settings and without models of its own.
+    const settings = { name: provider, models: null }
+    const whole = { name: provider, models: plain.models.length }
+    expect(plain.registered.length).toBeGreaterThan(0)
+    // Pi starts the plugin again for each session.
+    expect(plain.registered).toEqual(plain.registered.map(() => settings))
+    expect(checked.registered).toEqual(
+      plain.registered.flatMap(() => [settings, whole]),
+    )
+
+    await trust.set({ state: 'withdrawn' })
+    await untilRead()
+    const from = mock.seen.length
+    for (const api of apis) {
+      const model = checked.models.find((item) => item.api === api)
+      expect({
+        api,
+        ...(await checked.pi.turn(provider, model?.id ?? '', 'Say hello.')),
+      }).toEqual({ api, text: '', stopReason: 'error', error: withdrawnText })
+    }
+    expect(mock.seen.slice(from)).toEqual([])
+    expect(vault.reads).toEqual([])
+  })
+
+  test('the check stays on every api when the vault takes a provider over and hands it back', async () => {
+    const provider = 'opencode-go'
+    const trust = await trustFile({ state: 'verified' })
+    const { mock, pi, models } = await world(provider, {
+      env: { ...checkedBy(trust.file), OPENCODE_API_KEY: 'user-env-key' },
+    })
+    const offered = await models()
+    const send = async (key: string) => {
+      for (const api of apisOf(provider)) {
+        const model = offered.find((item) => item.api === api)
+        const from = mock.seen.length
+        const { error } = await pi.turn(provider, model?.id ?? '', 'Say hello.')
+        expect({ api, error }).toEqual({ api, error: '' })
+        const sent = mock.seen.slice(from)
+        expect(sent.length).toBeGreaterThan(0)
+        for (const { headers } of sent)
+          expect(String(headers[keyHeaders[api]]).replace('Bearer ', '')).toBe(
+            key,
+          )
+      }
+    }
+    await send('user-env-key')
+    expect(await pi.slash(`/claustrum use ${provider}`)).toContain(
+      `${provider} now uses keys from the Claustrum vault`,
+    )
+    await send(secretOf('k1'))
+    await pi.slash(`/claustrum release ${provider}`)
+    // Pi's own catalog again, with the model on the api the vault never serves.
+    expect(await models()).toEqual(offered)
+    await send('user-env-key')
+    await trust.set({ state: 'withdrawn' })
+    await untilRead()
+    const from = mock.seen.length
+    for (const model of new Map(
+      offered.map((model) => [model.api, model]),
+    ).values())
+      expect(await pi.turn(provider, model.id, 'Say hello.')).toMatchObject({
+        error: withdrawnText,
+      })
+    expect(mock.seen.slice(from)).toEqual([])
+  })
 })

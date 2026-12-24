@@ -1,15 +1,9 @@
 import type { CoreFetch } from '@cortexkit/claustrum-auth-core'
 import type {
-  Api,
   AssistantMessageEventStream,
-  Model,
   SimpleStreamOptions,
-  TranscriptContext,
 } from '@earendil-works/pi-ai'
-import {
-  createAssistantMessageEventStream,
-  streamSimple,
-} from '@earendil-works/pi-ai/compat'
+import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/compat'
 
 // The sentence of each response this plugin answered itself.
 const localRefusals = new WeakMap<Response, string>()
@@ -26,19 +20,23 @@ export function refusalResponse(code: string, message: string) {
   return response
 }
 
+/** Starts one of Pi's or pi-ai's streams with the given options. */
+export type StreamStart = (
+  options?: SimpleStreamOptions,
+) => AssistantMessageEventStream
+
 /**
- * Runs pi-ai's own stream with `fetch` as its transport. Each pi-ai API puts
- * the status and body of a failed response into the error text in its own way,
- * so no response body reads as plain text on all of them. When the request
- * ended in a refusal from this plugin, the error event is rewritten to carry
- * only the refusal's sentence. Any other event, including a provider's error,
- * is passed on untouched.
+ * Runs the stream `start` returns with `fetch` as its transport. Each pi-ai
+ * API puts the status and body of a failed response into the error text in its
+ * own way, so no response body reads as plain text on all of them. When the
+ * request ended in a refusal from this plugin, the error event is rewritten to
+ * carry only the refusal's sentence. Any other event, including a provider's
+ * error, is passed on untouched.
  */
 export function streamWithRefusals(
-  model: Model<Api>,
-  context: TranscriptContext,
   options: SimpleStreamOptions,
   fetch: CoreFetch,
+  start: StreamStart,
 ): AssistantMessageEventStream {
   let refusal: string | undefined
   // pi-ai can send a request more than once, so only the last answer counts.
@@ -48,7 +46,7 @@ export function streamWithRefusals(
     refusal = localRefusals.get(response)
     return response
   }
-  const source = streamSimple(model, context, {
+  const source = start({
     ...options,
     fetch: observed as typeof globalThis.fetch,
   })
