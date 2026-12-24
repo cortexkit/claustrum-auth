@@ -1,6 +1,8 @@
 import {
   accountRefusalText,
   command,
+  keyHeaderNames,
+  type ProviderEntry,
   routingRefusalText,
 } from '@cortexkit/claustrum-auth-core'
 import type { EffectiveCredential } from './effective.js'
@@ -50,16 +52,23 @@ export function userCredentialMessage(
 
 // Fixed text for each local refusal. Nothing here interpolates request data,
 // so a message can never echo a header, URL or served secret.
-export function refusalMessage(code: string, provider: string): string {
+export function refusalMessage(
+  code: string,
+  provider: string,
+  entry?: ProviderEntry,
+): string {
+  const several = entry && keyHeaderNames(entry)
   const shared = routingRefusalText(code) ?? accountRefusalText(code, provider)
   if (shared) return shared
   switch (code) {
     case 'placement-refused':
+      if (several)
+        return `claustrum-auth: this request does not carry the key for ${provider} in exactly one of the headers ${several}, so it was not sent.`
       return `claustrum-auth: this model's driver sends its key for ${provider} outside the Authorization header; the claustrum-auth plugin only serves keys sent in Authorization.`
     case 'origin-refused':
       return `claustrum-auth: the vault key for ${provider} is only sent to the provider's own origins; this request goes elsewhere (check provider.${provider}.options.baseURL).`
     case 'api-refused':
-      return `claustrum-auth: the vault key for ${provider} is only sent to Gemini's generateContent API; this request uses another API, so it was not sent.`
+      return `claustrum-auth: the vault key for ${provider} is only sent to Gemini's generateContent API${entry?.googleInteractions ? ' or Interactions API' : ''}; this request uses another API, so it was not sent.`
     case 'no-vault-account':
       return `claustrum-auth: no vault account for ${provider}.`
     case 'route-gone':

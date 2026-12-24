@@ -4,9 +4,10 @@ The claustrum-auth plugin serves vault keys on OpenCode 1 through each served
 provider's `options.fetch`, which its config hook installs at start. The served
 providers and their ids on this host are in `docs/providers.md`. It owns a
 request only when the request carries the provider's placeholder,
-`cortexkit-claustrum-auth:v1:<provider>`, as `Authorization: Bearer`. Every
-other request goes on unchanged, including any request that carries your own
-key.
+`cortexkit-claustrum-auth:v1:<provider>`, in the provider's key header:
+`Authorization: Bearer`, or for `google-platform`, OpenCode Go and OpenCode Zen
+the header the model's driver uses. Every other request goes on unchanged,
+including any request that carries your own key.
 
 ## Commands
 

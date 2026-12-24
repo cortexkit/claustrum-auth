@@ -6,9 +6,11 @@ import {
   command,
   type HostFacts,
   isCatalogTrustText,
+  keyPlacement,
   listedAccountIds,
   type MenuConsumer,
   type MenuHub,
+  type Placement,
   type ProviderEntry,
   pluginId,
   redactError,
@@ -119,6 +121,14 @@ async function catalogFacts(
     integrations,
   }
 }
+
+// The headers other than Authorization a key of this provider can go out in.
+// HTTP clients drop only Authorization on a cross-origin redirect, so the
+// plugin sends a request with such a header itself and follows no redirect.
+const keyHeaders = (entry: ProviderEntry) =>
+  (entry.placements ?? [entry.placement ?? 'bearer']).filter(
+    (kind): kind is Exclude<Placement, 'bearer'> => kind !== 'bearer',
+  )
 
 /**
  * Sets the OpenCode 2 entry up. At start, every supported provider of the
@@ -328,6 +338,11 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
       })
       disposers.push(() => methods.dispose())
       const handshakes = createHandshakeState()
+      const placeholder = placeholderSecret(provider)
+      const dedicated = keyHeaders(entry)
+      // The keys served into a dedicated header, by which the plugin knows the
+      // requests it must send itself.
+      const headerKeys = new Set<string>()
       const adapter = createVaultAdapter({
         entry,
         provider,
@@ -339,28 +354,12 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
         onError: deps.onError,
         onRefusal: (code) => latestRefusal.set(provider, code),
         handshakes,
+        onHeaderKey: (secret) => headerKeys.add(secret),
         authority: deps.authority,
         catalogTrust: trust,
       })
       disposers.push(() => adapter.dispose())
       const scoped = { providerID: provider }
-      const keyHeader =
-        entry.placement === 'bearer' ? undefined : entry.placement
-      const placeholder = placeholderSecret(provider)
-      const manual = new WeakSet<object>()
-      const credential = (headers: Headers) => {
-        if (keyHeader) {
-          const value = headers.get(keyHeader)
-          // Anthropic's stored OAuth placeholder arrives as Bearer, while a
-          // native key credential arrives in x-api-key. Core counts both.
-          if (keyHeader !== 'x-api-key' || value === placeholder)
-            return value ?? undefined
-        }
-        const value = headers.get('authorization')
-        return value?.startsWith('Bearer ')
-          ? value.slice('Bearer '.length)
-          : undefined
-      }
       const refusePlacement = () => {
         latestRefusal.set(provider, 'placement-refused')
         return new ClaustrumAuthError('placement-refused')
@@ -393,12 +392,15 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
         async (draft) => {
           handshakes.pending.delete(socketKey(draft.sessionID, draft.kind))
           if (trust.enabled) await trust.assertTrusted()
-          if (keyHeader && credential(draft.request.headers) === placeholder) {
-            // Older hosts cannot accept a response in this hook. Refuse
-            // before the installer reads a key the host might redirect.
-            if (!Object.hasOwn(draft, 'response')) throw refusePlacement()
-            manual.add(draft)
-          }
+          const placed = keyPlacement(draft.request.headers, placeholder, entry)
+          // Older hosts cannot accept a response in this hook. Refuse before
+          // the installer reads a key the host might redirect.
+          if (
+            placed &&
+            placed !== 'bearer' &&
+            !Object.hasOwn(draft, 'response')
+          )
+            throw refusePlacement()
         },
         scoped,
       )
@@ -417,10 +419,11 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
         adapter,
         {
           gateOnPlaceholder: {
-            credential,
+            credential: (headers) =>
+              keyPlacement(headers, placeholder, entry) && placeholder,
             refuseMisplaced: (header) => {
               latestRefusal.set(provider, 'placement-refused')
-              return placementText(provider, header)
+              return placementText(provider, header, entry)
             },
           },
         },
@@ -442,14 +445,19 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
         )
         disposers.push(() => retryHook.dispose())
       }
-      if (keyHeader) {
+      if (dedicated.length) {
         const send = await ctx.session.hook(
           'http.request',
           async (draft) => {
-            if (!manual.delete(draft)) return
             const request = draft.request
-            const secret = request.headers.get(keyHeader)
-            if (!secret || secret === placeholder) throw refusePlacement()
+            const keyHeader = dedicated.find((name) => {
+              const value = request.headers.get(name)
+              return value && (value === placeholder || headerKeys.has(value))
+            })
+            if (!keyHeader) return
+            const secret = request.headers.get(keyHeader) ?? placeholder
+            if (secret === placeholder || !Object.hasOwn(draft, 'response'))
+              throw refusePlacement()
             try {
               // The native host transport discards Request.redirect. A
               // supplied response skips that transport and still runs its

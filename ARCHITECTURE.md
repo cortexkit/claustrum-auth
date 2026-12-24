@@ -20,7 +20,7 @@ Paths below are relative to the repository root.
 - **Row classification:** for each vault row, `mine` (this plugin serves it, on this host, under this provider), `not-mine` (a dedicated plugin's row) or `refused` with a fixed code.
 - **Route:** a vault account as a routing row. It holds no key.
 - **Placeholder:** the fixed non-secret value the host stores for a provider so its requests come to the plugin. It is never sent.
-- **Owned request:** a request carrying the placeholder as `Authorization: Bearer`. Only owned requests are served.
+- **Owned request:** a request carrying the placeholder in a header its table entry accepts, for most services `Authorization: Bearer`. Only owned requests are served.
 - **Activation:** making a provider the plugin's: storing the placeholder in the host. **Release** is the reverse.
 - **Shadowed:** a placeholder is stored, but the host would use the user's own key instead (an environment variable, for example).
 - **Hub:** common-auth's discovery hub: one vault connection, one watch and one list per process for every provider.
@@ -60,13 +60,13 @@ Fleet ids the table doesn't know are refused rather than guessed, so a vault own
 
 `createFetch` (`packages/core/src/fetch.ts`) serves an owned request on every host:
 
-1. **Ownership and placement first, before any vault read.** The placeholder must appear exactly once, as `Authorization: Bearer <placeholder>`; anywhere else, or more than once, refuses (`placement-refused`). A request without it is foreign and passed on untouched.
+1. **Ownership and placement first, before any vault read.** The placeholder must appear exactly once, in a header the entry accepts (`placement`, or `placements` for the OpenCode services, where each request keeps its driver's header); anywhere else, or more than once, refuses (`placement-refused`). A request without it is foreign and passed on untouched.
 2. **Origin.** The URL's scheme, host and port must match one of the entry's origins, with no user or password in the URL; a `baseURL` override to another origin refuses (`origin-refused`). The body is capped at 64 MiB.
 3. **Route.** The shared limit decision picks the next admitted vault account in roster order. When Thalamus routing is present (its accessor at `globalThis[Symbol.for('cortexkit.routing')]`, read on each request) and that account is an API key, the plugin asks routing instead (see Thalamus routing).
-4. **Send.** `consumer.send` asks the vault for a key for this send and the plugin puts it only into `Authorization: Bearer`. Redirects are handled manually: only a same-origin redirect is followed, rechecked against the origins, at most five times; a cross-origin redirect, or one whose address contains the served key, is returned unfollowed.
+4. **Send.** `consumer.send` asks the vault for a key for this send and the plugin puts it only into that one header. Redirects are handled manually: none is followed for a key in `x-api-key`, and otherwise only a same-origin redirect is followed, rechecked against the origins, at most five times; a cross-origin redirect, or one whose address contains the served key, is returned unfollowed.
 5. **After the reply.** A limit reply may move the request to the next account (see Several accounts). Every response is scrubbed of each key served for it, in bodies, streamed error events and headers, before the host sees it.
 
-Every key placement on every host is a bearer header; all served entries are class A. The table also defines classes for keys placed with an account in the URL path (B) and for other placements (C, D, always refused); none ship.
+Class A entries need nothing but the key. Class B entries also get the account id of the served key in the URL path (Cloudflare Workers AI). Classes C and D are always refused; none ship.
 
 ## Several accounts
 
@@ -104,7 +104,7 @@ At start, every served provider gets a login method, **Claustrum vault (claustru
 - **Activation:** `opencode auth login <provider>`, choosing the vault method. The login succeeds only if the host is in vault mode, the vault answers, and it serves at least one account for the provider; then the host stores the placeholder. Signing in with the user's own key releases the provider, and nothing switches it back.
 - **Hooks:** `packages/opencode/src/v2/adapter.ts` answers the installer. An owned WebSocket handshake's origin is checked against the entry's separate `wss` origins before any account is chosen (only xAI has any), and frames are scrubbed before the host's driver reads them.
 - **Mixed sessions:** a session that used both a vault key and another credential for a provider keeps the host's own retry decisions for its lifetime.
-- **Redirects:** the host's HTTP transport follows redirects itself, because OpenCode 2.2 drops the plugin's manual redirect setting ([OpenCode issue #61272](https://github.com/anomalyco/opencode/issues/61272)). A cross-origin redirect then reaches the other origin without the `Authorization` header, but a key placed in the redirect address would reach it. Only an allowlisted provider, which already holds the key, can send one.
+- **Redirects:** the host's HTTP transport follows redirects itself, because OpenCode 2.2 drops the plugin's manual redirect setting ([OpenCode issue #61272](https://github.com/anomalyco/opencode/issues/61272)). A cross-origin redirect then reaches the other origin without the `Authorization` header, but a key placed in the redirect address would reach it. Only an allowlisted provider, which already holds the key, can send one. `x-api-key` and `x-goog-api-key` would stay on such a request, so the plugin sends every request with a key in one of them itself, with redirects off.
 
 OpenCode 1 and 2 share the enrollment and one state folder outside OpenCode's watched config folder: `$XDG_STATE_HOME/cortexkit/claustrum-auth/opencode/` (default `~/.local/state`) for the config folder `~/.config/opencode`, and `opencode-<16 hex>/` (from the config folder's real path) for any other (`packages/opencode/src/state-dir.ts`). A `config-dir.json` in each folder binds it to its config folder, and a folder bound to another is refused. `OPENCODE_CLAUSTRUM_AUTH_STATE_DIR` names an exact folder instead, for hosts that must share one enrollment.
 
@@ -114,7 +114,7 @@ The extension registers each served provider in Pi (`packages/pi/src/extension.t
 
 - **Entering:** in vault mode, a provider the vault serves is taken over automatically, after the user consents once per provider. common-auth's Pi slot replaces any existing Pi login with a non-secret placeholder API key, without keeping a copy. Connecting or releasing deletes any legacy stash without reading it.
 - **Leaving:** release and leaving vault mode clear only the placeholder. No login is restored; the user signs in again in Pi unless a new login is already present.
-- **Models:** an owned registration replaces the provider's model list with the models of its one bearer API (`openai-completions` or `openai-responses`), exactly as Pi composed them; models of any other API would send the placeholder somewhere the plugin can't serve. To restore Pi's own list, the extension unregisters and registers again, because Pi merges a re-registration over the previous one.
+- **Models:** an owned registration replaces the provider's model list with the models of the APIs the plugin serves, exactly as Pi composed them: one bearer API (`openai-completions` or `openai-responses`), or for OpenCode Go and Zen every API with one of the three key headers, which needs a whole provider registered (`#ownedProvider`); models of any other API would send the placeholder somewhere the plugin can't serve. To restore Pi's own list, the extension unregisters and registers again, because Pi merges a re-registration over the previous one.
 - **Serving:** only the plugin's own placeholder is owned; a user's key goes to pi-ai as Pi resolved it. Refusals are answered with a local response, so neither the OpenAI SDK nor Pi retries them as connection failures.
 - One queue runs every slot change, registration and registry refresh in the process, so providers never contend for Pi's `auth.json` lock.
 
@@ -129,7 +129,7 @@ In hosted mode (`CORTEXKIT_VAULT_HOST=thalamus`), the hub connects through the c
 ## Load-bearing invariants
 
 1. **Check before reading the vault.** Ownership, placement and origin are checked before any vault read, and the origin again before each send.
-2. **The key goes only into `Authorization: Bearer`,** only to an allowlisted origin, and never into a URL.
+2. **The key goes only into the one header its table entry allows,** only to an allowlisted origin, and never into a URL.
 3. **The user's own key wins.** The plugin never overwrites a user's key, never serves while one is shadowed, and passes foreign requests through untouched.
 4. **Rows are classified, never guessed.** Unknown fleet ids, mixed services and reserved providers are refused; dedicated plugins' rows are left to them.
 5. **No served key in anything the host sees:** response bodies, streamed errors, headers, error messages and startup errors are scrubbed, and every refusal and status text is fixed.

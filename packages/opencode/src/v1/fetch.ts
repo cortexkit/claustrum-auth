@@ -5,6 +5,7 @@ import {
   createFetch,
   hasVaultRoutingAccessor,
   isCatalogTrustRefusal,
+  keyPlacement,
   type ProviderEntry,
   type ServingConsumer,
 } from '@cortexkit/claustrum-auth-core'
@@ -82,13 +83,10 @@ export function providerFetch(options: ProviderFetchOptions): CoreFetch {
     let modelId = ''
     const body = init?.body
     const placeholder = placeholderFor(options.provider)
-    const google = options.entry.placement === 'x-goog-api-key'
-    const routed =
-      hasVaultRoutingAccessor() &&
-      (google
-        ? headers.get('x-goog-api-key') === placeholder
-        : headers.get('authorization') === `Bearer ${placeholder}`)
-    if (routed && google) {
+    const placed = hasVaultRoutingAccessor()
+      ? keyPlacement(headers, placeholder, options.entry)
+      : undefined
+    if (placed === 'x-goog-api-key') {
       // Gemini names the model in the path, `/models/<id>:generateContent`,
       // not in the body.
       const url = new URL(input instanceof Request ? input.url : input)
@@ -98,12 +96,12 @@ export function providerFetch(options: ProviderFetchOptions): CoreFetch {
           modelId = decodeURIComponent(match[1])
         } catch {}
       }
-    } else if (routed && typeof body === 'string') {
+    } else if (placed && typeof body === 'string') {
       try {
         const model: unknown = JSON.parse(body)?.model
         if (typeof model === 'string') modelId = model
       } catch {}
-    } else if (routed && input instanceof Request && input.body) {
+    } else if (placed && input instanceof Request && input.body) {
       try {
         const model: unknown = (await input.clone().json())?.model
         if (typeof model === 'string') modelId = model
@@ -111,7 +109,7 @@ export function providerFetch(options: ProviderFetchOptions): CoreFetch {
     }
     const core = createFetch({
       entry: options.entry,
-      placeholder: placeholderFor(options.provider),
+      placeholder,
       consumer: options.consumer,
       rateLimitMarks,
       limits: options.limits,
@@ -159,7 +157,7 @@ export function providerFetch(options: ProviderFetchOptions): CoreFetch {
           code,
           code === 'credential-shadowed' && shadowed
             ? shadowedMessage(options.provider, shadowed, options.platform)
-            : refusalMessage(code, options.provider),
+            : refusalMessage(code, options.provider, options.entry),
           error.cause,
         )
       }

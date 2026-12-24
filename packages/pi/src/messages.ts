@@ -1,6 +1,7 @@
 import {
   accountRefusalText,
   command,
+  keyHeaderNames,
   type ProviderEntry,
   routingRefusalText,
 } from '@cortexkit/claustrum-auth-core'
@@ -19,13 +20,16 @@ export function refusalText(
 ): string {
   const shared = routingRefusalText(code) ?? accountRefusalText(code, provider)
   if (shared) return shared
+  const several = keyHeaderNames(entry)
   switch (code) {
     case 'placement-refused':
+      if (several)
+        return `${refused} this model's request does not carry the ${provider} vault placeholder in exactly one of the headers ${several}. ${nothingSent}`
       return `${refused} this model's request carries the ${provider} vault placeholder outside the Authorization header, and vault keys are only sent as Authorization: Bearer. ${nothingSent}`
     case 'origin-refused':
       return `${refused} the vault key for ${provider} is only sent to ${entry.origins.join(', ')}, and this request goes elsewhere (check a baseUrl override for this model). ${nothingSent}`
     case 'api-refused':
-      return `${refused} the vault key for ${provider} is only sent to Gemini's generateContent API, and this request uses another API. ${nothingSent}`
+      return `${refused} the vault key for ${provider} is only sent to Gemini's generateContent API${entry.googleInteractions ? ' or Interactions API' : ''}, and this request uses another API. ${nothingSent}`
     case 'no-vault-account':
       return `${refused} the Claustrum vault has no usable account for ${provider}. Add an account in the vault, or ${releaseAndSignIn(provider)}. ${nothingSent}`
     case 'route-gone':

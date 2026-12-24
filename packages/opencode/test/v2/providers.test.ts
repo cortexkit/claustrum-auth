@@ -301,6 +301,87 @@ test('Google header dispatch preserves the body stream and abort signal and refu
   expect(vault.reads).toEqual([account.id])
 })
 
+test('opencode-go keeps the header its driver chose, and the plugin itself sends every key outside Authorization', async () => {
+  const provider = 'opencode-go'
+  const entry = supportedProviders.find((item) => item.service === provider)
+  if (!entry) throw new Error('missing opencode-go')
+  const account = vaultRowFor(entry)
+  const own: { headers: [string, string][]; redirect?: string }[] = []
+  const { host, vault } = await startServer({
+    rows: [account],
+    catalog: [{ id: provider }],
+    table: [entry],
+    fetchHeaderKey: async (request, init) => {
+      own.push({ headers: [...request.headers], redirect: init.redirect })
+      return new Response('own send', { status: 307 })
+    },
+  })
+  const base = 'https://opencode.ai/inference/go'
+  const placeholder = placeholderSecret(provider)
+  const key = `secret-${account.id}-1`
+  const post = (path: string, headers: Record<string, string>) =>
+    send(
+      host,
+      provider,
+      new Request(`${base}${path}`, { method: 'POST', headers, body: '{}' }),
+    )
+  // The Anthropic driver presents this login as a bearer, which the host sends.
+  const messages = await post('/anthropic/v1/messages', bearer(provider))
+  expect(messages.request.headers.get('authorization')).toBe(`Bearer ${key}`)
+  expect(messages.response).toBeUndefined()
+  expect(own).toEqual([])
+  const generate = '/google/v1beta/models/m:streamGenerateContent?alt=sse'
+  for (const [header, path] of [
+    ['x-goog-api-key', generate],
+    ['x-goog-api-key', '/google/v1beta/interactions'],
+    ['x-api-key', '/anthropic/v1/messages'],
+  ] as const) {
+    const sent = await post(path, { [header]: placeholder })
+    expect(own.pop()).toEqual({
+      headers: expect.arrayContaining([[header, key]]),
+      redirect: 'manual',
+    })
+    // The host gets the 307 itself, and no request that still holds the key.
+    expect(sent.response?.status).toBe(307)
+    expect(JSON.stringify([...sent.request.headers])).not.toContain(key)
+  }
+  expect(own).toEqual([])
+  const reads = vault.reads.length
+  for (const [path, headers] of [
+    [generate, { ...bearer(provider), 'x-goog-api-key': placeholder }],
+    [generate, { 'x-other': placeholder }],
+  ] as const)
+    await expect(post(path, headers)).rejects.toThrow(
+      'does not carry the key for opencode-go in exactly one of the headers Authorization, x-api-key or x-goog-api-key',
+    )
+  await expect(
+    post('/google/v1beta/models/m:countTokens', {
+      'x-goog-api-key': placeholder,
+    }),
+  ).rejects.toThrow("Gemini's generateContent API or Interactions API")
+  // A person's own key in the same header is the host's to send.
+  const foreign = await post(generate, { 'x-goog-api-key': 'user-key' })
+  expect(foreign.request.headers.get('x-goog-api-key')).toBe('user-key')
+  expect(foreign.response).toBeUndefined()
+  expect(vault.reads).toHaveLength(reads)
+  expect(own).toEqual([])
+
+  // Another plugin moves the placeholder after this plugin's first look. The
+  // key still never reaches the host's own transport.
+  host.hooks.get('http.request')?.splice(1, 0, {
+    providerID: provider,
+    callback: (draft: { request: Request }) => {
+      draft.request = new Request(draft.request, {
+        headers: { 'x-goog-api-key': placeholder },
+      })
+    },
+  })
+  const moved = await post(generate, bearer(provider))
+  expect(own).toHaveLength(1)
+  expect(moved.response?.status).toBe(307)
+  expect(JSON.stringify([...moved.request.headers])).not.toContain(key)
+})
+
 test('a provider the host catalog does not hold gets no login method account', async () => {
   const { host } = await startServer({
     rows: [row('apikey:openrouter', { providerIds: ['openrouter'] })],

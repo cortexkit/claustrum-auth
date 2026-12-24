@@ -41,11 +41,10 @@ See [the operator's vault rows](providers.md#the-operators-vault-rows).
 
 ## A model is missing
 
-Pi hides models outside the provider's selected bearer API while the plugin
-owns that provider. OpenCode can list models whose drivers use `x-api-key` or
-`x-goog-api-key`, but the plugin refuses those requests. Choose a bearer model
-from [provider details](providers.md#opencode-go-and-opencode-zen-bearer-models-only);
-do not move the key to a different header to bypass the refusal.
+Pi hides models outside the APIs the plugin serves while the plugin owns that
+provider. For most providers that is one bearer API; for OpenCode Go and
+OpenCode Zen it is all four chat APIs, and only the classifiers are missing. See
+[provider details](providers.md#opencode-go-and-opencode-zen).
 
 OpenCode Zen is not offered on OpenCode 2. xAI uses WebSocket by default on
 OpenCode 2, with guarded HTTP fallback; see
@@ -81,13 +80,22 @@ On OpenCode 1, a changed base URL can produce:
 Restore the provider's documented API origin. Another scheme, port, subdomain
 or proxy is not admitted just because the provider name matches.
 
-On OpenCode 2, a non-bearer model can produce:
+On OpenCode 2, a request whose driver sends the key in a header the provider is
+not served in can produce:
 
-> claustrum-auth plugin: this model's driver sends its key for opencode-go in x-goog-api-key; the claustrum-auth plugin only serves keys sent in Authorization.
+> claustrum-auth plugin: this model's driver sends its key for deepseek in x-api-key; the claustrum-auth plugin only serves keys sent in Authorization.
 
-Choose an eligible bearer model instead. If the message says the request
-carries the key in more than one header, remove the extra credential carrier;
-the plugin requires Authorization alone.
+Choose another model of the provider, or remove a `package` override for this
+one. If the message says the request carries the key in more than one header,
+remove the extra credential carrier; the plugin requires Authorization alone.
+
+OpenCode Go and OpenCode Zen accept three headers, but only one at a time:
+
+> claustrum-auth plugin: this request does not carry the key for opencode-go in exactly one of the headers Authorization, x-api-key or x-goog-api-key, so it was not sent.
+
+Remove the extra key header or key query parameter from the provider's
+configuration. An OpenCode 2 that can't take a response from the plugin in its
+request hook also refuses this provider's Google models; update OpenCode.
 
 A wrong-origin xAI handshake on OpenCode 2 reports:
 

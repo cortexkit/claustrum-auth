@@ -1,9 +1,17 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { existsSync } from 'node:fs'
+import { writeFile } from 'node:fs/promises'
+import path from 'node:path'
 import {
   enrollmentAuthority,
   hostEnrollmentPaths,
 } from '@cortexkit/common-auth/claustrum'
+import {
+  replaysHistory,
+  serviceShape,
+  serviceText,
+} from '../../core/test/opencode-service.ts'
+import { toolPath, toolResult } from '../../core/test/platform-wire.ts'
 import { realVaultRows } from '../../core/test/vault-rows.ts'
 import { fixtureEntries, supportedProviders } from '../../core/test-entry.ts'
 import { resolveOpencodeStateDir } from '../src/state-dir.ts'
@@ -538,6 +546,10 @@ describe.skipIf(!enabled)(`OpenCode 1 real host (${process.platform})`, () => {
         '@ai-sdk/anthropic',
         '@ai-sdk/google',
       ]
+      const keyHeader: Record<string, string> = {
+        '@ai-sdk/anthropic': 'x-api-key',
+        '@ai-sdk/google': 'x-goog-api-key',
+      }
       const modelOf = (name: string) => `driver-${name.split('/')[1]}`
       const ids = ['opencode-go', 'opencode']
       const p = await profile('drivers', mock, {
@@ -572,36 +584,75 @@ describe.skipIf(!enabled)(`OpenCode 1 real host (${process.platform})`, () => {
           ids.map((id) => [id, { type: 'api', key: placeholderOf(id) }]),
         ),
       )
-      // Only the request matters here, and the host does not retry a 400.
-      mock.reply = () => ({
-        kind: 'status',
-        status: 400,
-        body: '{"error":{"message":"stand-in refusal"}}',
-      })
+      await writeFile(path.join(p.project, toolPath), `${toolResult}\n`)
       const h = await host(p)
       for (const id of ids) {
+        const secret = `vault-key-${id}`
         const refused: string[] = []
+        // Each request's headers that hold the key.
+        const keys = () =>
+          turns().map((request) =>
+            Object.entries(request.headers).filter(([, value]) =>
+              value.includes(secret),
+            ),
+          )
         for (const npm of packages) {
+          const header = keyHeader[npm]
+          const placed: [string, string][] = [
+            header ? [header, secret] : ['authorization', `Bearer ${secret}`],
+          ]
           mock.requests.length = 0
-          const result = await h.turn(id, undefined, modelOf(npm))
-          if (
-            result.error?.includes('only serves keys sent in Authorization')
-          ) {
+          mock.reply = () => ({ kind: 'service' })
+          const result = await h.turn(id, `Read ${toolPath}.`, modelOf(npm))
+          if (result.error?.startsWith('claustrum-auth: ')) {
             expect({ npm, sent: turns() }).toEqual({ npm, sent: [] })
             refused.push(npm)
             continue
           }
+          // The tool call, then the turn after its result, which carries the
+          // host's own copy of the first reply back.
+          expect({ npm, error: result.error, keys: keys() }).toEqual({
+            npm,
+            error: undefined,
+            keys: [placed, placed],
+          })
+          expect(result.text).toContain(serviceText)
+          expect(wire(mock)).not.toContain(placeholderOf(id))
+          const [, replay] = turns()
+          const shape = serviceShape(
+            new URL(replay?.path ?? '', mock.origin).pathname,
+          )
+          if (!shape) throw new Error(`unknown path ${replay?.path}`)
           expect({
             npm,
-            sent: turns().map((request) =>
-              Object.entries(request.headers).filter(([, value]) =>
-                value.includes(`vault-key-${id}`),
-              ),
-            ),
-          }).toEqual({
-            npm,
-            sent: [[['authorization', `Bearer vault-key-${id}`]]],
+            replayed: replaysHistory(shape, replay?.body ?? '', toolResult),
+          }).toEqual({ npm, replayed: true })
+          // A redirect to another origin never carries the key there.
+          mock.requests.length = 0
+          mock.reply = (request) => ({
+            kind: 'redirect',
+            status: 307,
+            location: `${second.origin}${request.path}`,
           })
+          const redirected = await h.turn(id, undefined, modelOf(npm))
+          expect({ npm, error: typeof redirected.error, keys: keys() }).toEqual(
+            { npm, error: 'string', keys: [placed] },
+          )
+          expect(second.requests).toEqual([])
+          // An error body that echoes the key shows none of it.
+          mock.reply = () => ({
+            kind: 'status',
+            status: 400,
+            body: JSON.stringify({
+              error: { message: `echo ${secret}`, status: 'INVALID_ARGUMENT' },
+            }),
+          })
+          const echoed = await h.turn(id, undefined, modelOf(npm))
+          expect({ npm, error: echoed.error }).toEqual({
+            npm,
+            error: expect.stringContaining('echo'),
+          })
+          expect(await sessionDump(h, echoed.session)).not.toContain(secret)
         }
         const entry = supportedProviders.find(
           (item) => item.hosts.opencode1 === id,

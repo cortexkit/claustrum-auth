@@ -29,6 +29,12 @@ import {
 import { placeholderSecret } from '@cortexkit/common-auth/opencode2'
 import { SIGN_IN_REQUIRED_MESSAGE } from '@cortexkit/common-auth/routing-accessor'
 import {
+  replaysHistory,
+  serviceShape,
+  serviceText,
+  serviceUsage,
+} from '../../../../core/test/opencode-service.ts'
+import {
   claudeCodeFields,
   codexHeaders,
   platformModels,
@@ -1387,10 +1393,8 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
               'Say hello.',
             ])
             const sent = run.wire({ kind: 'primary' }).slice(before)
-            if (
-              result.output.includes('only serves keys sent in Authorization')
-            ) {
-              expect({ name, sent }).toEqual({ name, sent: [] })
+            if (!sent.length) {
+              expect(result.output).toContain('claustrum-auth plugin: ')
               refused.push(name)
               continue
             }
@@ -1399,7 +1403,12 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
               sent.map((record) =>
                 record.headers.filter(([, value]) => value.includes(secret)),
               ),
-            ).toEqual([[['authorization', `Bearer ${secret}`]]])
+            ).toEqual(
+              // The mock's Gemini reply asks for a tool first, so two sends.
+              name === '@ai-sdk/google'
+                ? [[['x-goog-api-key', secret]], [['x-goog-api-key', secret]]]
+                : [[['authorization', `Bearer ${secret}`]]],
+            )
           }
           const entry = supportedProviders.find(
             (item) => item.hosts.opencode2 === provider,
@@ -1432,6 +1441,200 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
         },
       },
     )
+  })
+
+  // The host's own catalog, not configured models: it sends gemini-4-argon to
+  // Google's Interactions API, which a model that only names a driver package
+  // would never show.
+  describe('opencode-go on the catalog of the host itself', () => {
+    const provider = 'opencode-go'
+    const base = 'https://opencode.ai/inference/go'
+    const google = 'x-goog-api-key'
+    const cases = [
+      ['glm-5.3', 'authorization', '/openai/v1/chat/completions'],
+      ['gpt-6-luna', 'authorization', '/openai/v1/responses'],
+      ['claude-haiku-5-5', 'authorization', '/anthropic/v1/messages'],
+      ['gemini-4-argon', google, '/google/v1beta/interactions'],
+      // The catalog's only model on generateContent is deprecated, so the host
+      // doesn't offer it. This one is configured beside the catalog's models.
+      [
+        'configured-gemini',
+        google,
+        '/google/v1beta/models/configured-gemini:streamGenerateContent',
+      ],
+    ] as const
+    const rows = ['g1', 'g2'].map((id) => ({ id, providerIds: [provider] }))
+    const beforeStart = async (run: Scenario) => {
+      run.mock.service = true
+      run.env.CLAUSTRUM_AUTH_E2E_OPENCODE_GO = '1'
+      // The bundled catalog, not whatever models.dev lists today.
+      run.env.OPENCODE_DISABLE_MODELS_FETCH = '1'
+      writeFileSync(path.join(run.project, toolPath), `${toolResult}\n`)
+      const config = JSON.parse(readFileSync(run.configFile, 'utf8'))
+      config.providers[provider] = {
+        models: {
+          'configured-gemini': {
+            name: 'Configured Gemini',
+            package: '@ai-sdk/google',
+            settings: { baseURL: `${base}/google/v1beta` },
+          },
+        },
+      }
+      writeFileSync(run.configFile, JSON.stringify(config))
+    }
+    const turn = (run: Scenario, model: string) =>
+      run.cli(`turn ${model}`, [
+        'run',
+        '--server',
+        run.serverURL,
+        '--format',
+        'json',
+        '--model',
+        `${provider}/${model}`,
+        `Read ${toolPath} and then answer.`,
+      ])
+
+    test('one model per protocol answers after a tool call, is billed by its reply and keeps the key from another origin', async () => {
+      await scenario(
+        rows.slice(0, 1),
+        async (run) => {
+          expect((await run.login(provider)).exit).toBe(0)
+          const secret = run.vault.secret('g1')
+          run.mustNotLeak(secret)
+          const primaries = () => run.wire({ kind: 'primary' })
+          for (const [model, header, route] of cases) {
+            const placed: [string, string][] = [
+              [
+                header,
+                header === 'authorization' ? `Bearer ${secret}` : secret,
+              ],
+            ]
+            const keysFrom = (from: number) =>
+              primaries()
+                .slice(from)
+                .map((record) =>
+                  record.headers.filter(([, value]) => value.includes(secret)),
+                )
+            let from = primaries().length
+            const result = await turn(run, model)
+            expect({ model, exit: result.exit }).toEqual({ model, exit: 0 })
+            expect(result.output).toContain(serviceText)
+            // The host built both requests itself, for OpenCode's origin.
+            expect(
+              run
+                .events('opencode-go-url')
+                .filter(({ kind }) => kind === 'primary')
+                .slice(-2)
+                .map(({ url }) => String(url).split('?')[0]),
+            ).toEqual([`${base}${route}`, `${base}${route}`])
+            expect({ model, keys: keysFrom(from) }).toEqual({
+              model,
+              keys: [placed, placed],
+            })
+            const shape = serviceShape(route)
+            if (!shape) throw new Error(`no protocol for ${route}`)
+            expect({
+              model,
+              replayed: replaysHistory(
+                shape,
+                primaries().at(-1)?.body ?? '',
+                toolResult,
+              ),
+            }).toEqual({ model, replayed: true })
+            const billed = readFileSync(
+              path.join(run.root, 'billing.jsonl'),
+              'utf8',
+            )
+              .trim()
+              .split('\n')
+              .map((line) => JSON.parse(line))
+              .filter(
+                (report) =>
+                  report.request_kind === 'primary' && report.model === model,
+              )
+            expect(billed).toHaveLength(2)
+            expect(billed[1]).toMatchObject({
+              provider,
+              credential_id: 'g1',
+              outcome: 'completed',
+            })
+            expect({ model, usage: billed[1].usage }).toEqual({
+              model,
+              usage: serviceUsage[shape],
+            })
+
+            from = primaries().length
+            const landed = run.wire({ server: 'other' }).length
+            run.mock.next({
+              type: 'redirect',
+              status: 307,
+              location: () => `${run.mock.otherURL}/landed${route}`,
+            })
+            await turn(run, model)
+            // Outside Authorization the plugin sends itself and follows
+            // nothing; the host may then send the request again. The host
+            // follows a bearer's redirect without the key.
+            expect({
+              model,
+              keys: keysFrom(from)[0],
+              landed: run.wire({ server: 'other' }).length > landed,
+            }).toEqual({
+              model,
+              keys: placed,
+              landed: header === 'authorization',
+            })
+            expect(JSON.stringify(run.wire({ server: 'other' }))).not.toContain(
+              secret,
+            )
+          }
+          expect(run.vault.reports).toEqual([])
+        },
+        {
+          beforeStart: async (run) => {
+            await beforeStart(run)
+            run.env.CLAUSTRUM_AUTH_E2E_BILLING = path.join(
+              run.root,
+              'billing.jsonl',
+            )
+          },
+        },
+      )
+    }, 900_000)
+
+    test('a key sent in x-goog-api-key is set aside after a 429 and is reported once after a 401 that echoes it', async () => {
+      await scenario(
+        rows,
+        async (run) => {
+          expect((await run.login(provider)).exit).toBe(0)
+          const [first, second] = rows.map(({ id }) => run.vault.secret(id))
+          if (!first || !second) throw new Error('no secrets')
+          run.mustNotLeak(first, second)
+          run.mock.next({
+            type: 'status',
+            status: 429,
+            body: '{"error":{"code":429,"message":"quota","status":"RESOURCE_EXHAUSTED"}}',
+            headers: { 'retry-after': '120' },
+          })
+          expect((await turn(run, 'gemini-4-argon')).exit).toBe(0)
+          expect(
+            run
+              .wire({ kind: 'primary' })
+              .map((record) => new Map(record.headers).get(google)),
+          ).toEqual([first, second, second])
+          expect(run.vault.reports).toEqual([])
+
+          run.mock.next({ type: 'echo-error', status: 401 })
+          const refused = await turn(run, 'configured-gemini')
+          expect(refused.output).toContain('invalid key')
+          expect(refused.output).not.toContain(second)
+          await Bun.sleep(500)
+          expect(run.vault.reports).toEqual([
+            { credentialId: 'g2', providerStatus: 401, recordVersion: 1 },
+          ])
+        },
+        { beforeStart },
+      )
+    }, 600_000)
   })
 
   beforeAll(async () => {

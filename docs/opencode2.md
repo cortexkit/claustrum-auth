@@ -46,12 +46,15 @@ for it. Nothing switches it back automatically, not even a restart.
 
 ## Where a vault key goes
 
-The plugin puts a vault key only into `Authorization: Bearer`, and only on a
-request to one of the provider's allowed `https` origins. A request is refused
+The plugin puts a vault key only into the provider's own key header, and only on
+a request to one of its allowed `https` origins. That header is
+`Authorization: Bearer`, except for Google's and Anthropic's API keys and for
+OpenCode Go, whose drivers also use `x-api-key` and `x-goog-api-key`
+([Security](security.md#one-key-header-per-request)). A request is refused
 locally, with no vault read and nothing sent, when:
 
-- the model's driver sends its key in another header (`x-api-key`, say), or
-  the placeholder is in more than one header;
+- the model's driver sends its key in a header the provider is not served in,
+  or the placeholder is in more than one header;
 - the request goes to any other origin, for example because of a `baseURL`
   override in the configuration.
 

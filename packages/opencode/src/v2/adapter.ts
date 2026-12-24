@@ -298,6 +298,8 @@ export interface VaultAdapterOptions {
    * handshake is refused before the vault is read.
    */
   handshakes?: HandshakeState
+  /** Told each key that goes out in a header other than Authorization. */
+  onHeaderKey?: (secret: string) => void
   /**
    * This host's account mode, read fresh, so a refusal for want of an
    * account or a list can say that vault mode is off instead.
@@ -345,7 +347,7 @@ export function createVaultAdapter(
       (error.code === 'placement-refused' || error.code === 'origin-refused')
     )
       options.onRefusal?.(error.code)
-    return servingError(error, options.provider, options.entry.origins)
+    return servingError(error, options.provider, options.entry)
   }
   const inspectEvent: Adapter['inspectEvent'] = options.entry.handshakeOrigins
     ?.length
@@ -770,13 +772,13 @@ export function createVaultAdapter(
             holder.billingAttempt,
           )
       }
+      if (served.placed !== 'bearer')
+        options.onHeaderKey?.(served.receipt.accessToken)
       try {
         // Dedicated header requests are sent directly by the HTTP hook. They
         // keep the host's body stream and abort signal instead of buffering.
         const outgoing =
-          options.entry.placement &&
-          options.entry.placement !== 'bearer' &&
-          served.url.href === request.url
+          served.placed !== 'bearer' && served.url.href === request.url
             ? new Request(request, { headers: served.headers })
             : await rebuild(request, served.url, served.headers)
         // Record the start before the host or dedicated-header hook can send.

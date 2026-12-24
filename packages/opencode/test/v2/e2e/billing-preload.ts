@@ -5,9 +5,11 @@ import '../../../../core/test/routing-preload.ts'
 const destination = process.env.CLAUSTRUM_AUTH_E2E_BILLING
 if (destination) {
   Reflect.set(globalThis, Symbol.for('cortexkit.routing'), () => ({
-    accountFor: async ({ provider }: { provider: string }) => ({
-      account_id: `apikey:${provider}`,
-    }),
+    accountFor: async ({
+      candidates,
+    }: {
+      candidates: { accounts: { account_id: string }[] }
+    }) => ({ account_id: candidates.accounts[0]?.account_id }),
     report(payload: { kind: string }) {
       if (payload.kind === 'billing')
         appendFileSync(destination, `${JSON.stringify(payload)}\n`)

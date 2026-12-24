@@ -54,6 +54,8 @@ export {
   checkHandshakeOrigin,
   checkOrigin,
   checkPlacement,
+  keyHeaderNames,
+  keyPlacement,
   redactError,
   redactResponse,
 } from './placement.js'

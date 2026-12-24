@@ -1,0 +1,211 @@
+// OpenCode Go and Zen on the real Pi CLI with Pi's own model catalog: each
+// service answers on several of Pi's apis, and a models.json base URL only
+// moves its address to the mock.
+import { describe, expect, setDefaultTimeout, test } from 'bun:test'
+import { writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import {
+  replaysHistory,
+  serviceShape,
+  serviceText,
+} from '../../core/test/opencode-service.ts'
+import { toolPath, toolResult } from '../../core/test/platform-wire.ts'
+import {
+  agentDir,
+  e2e,
+  fakeVault,
+  mockProvider,
+  placeholderOf,
+  readAuth,
+  row,
+  secretOf,
+  startPi,
+} from './harness.ts'
+
+setDefaultTimeout(180_000)
+
+const keyHeaders = {
+  'openai-completions': 'authorization',
+  'openai-responses': 'authorization',
+  'anthropic-messages': 'x-api-key',
+  'google-generative-ai': 'x-goog-api-key',
+} as const
+
+async function world(provider: string, auth?: Record<string, unknown>) {
+  const mock = await mockProvider()
+  const vault = await fakeVault([
+    row('k1', provider),
+    row('k2', provider, { accountId: 'account-k2' }),
+  ])
+  const agent = await agentDir({
+    models: {
+      [provider]: {
+        baseUrl: `${mock.origin}/service`,
+        // An api whose key the plugin could not place.
+        models: [{ id: 'elsewhere', api: 'mistral-conversations' }],
+      },
+    },
+    auth,
+  })
+  await writeFile(path.join(agent.home, toolPath), `${toolResult}\n`)
+  const pi = await startPi({
+    agent,
+    mock,
+    vault,
+    confirm: true,
+    config: { shipped: true },
+  })
+  const models = async () => {
+    const listed = await pi.command({ type: 'get_available_models' })
+    return (
+      (listed?.models ?? []) as { provider: string; id: string; api: string }[]
+    ).filter((model) => model.provider === provider)
+  }
+  return { mock, vault, agent, pi, models }
+}
+
+describe.skipIf(!e2e)('OpenCode Go and Zen on the real Pi host', () => {
+  test.each(['opencode-go', 'opencode'])(
+    '%s offers the models of all four apis, and each sends the key only in its own header and origin',
+    async (provider) => {
+      const { mock, vault, agent, pi, models } = await world(provider)
+      expect(await pi.slash(`/claustrum use ${provider}`)).toContain(
+        `${provider} now uses keys from the Claustrum vault`,
+      )
+      expect((await readAuth(agent.authPath))[provider]?.key).toBe(
+        placeholderOf(provider),
+      )
+      const offered = await models()
+      const counts = Object.fromEntries(
+        Object.keys(keyHeaders).map((api) => [
+          api,
+          offered.filter((model) => model.api === api).length,
+        ]),
+      )
+      console.log(`${provider} models on Pi: ${JSON.stringify(counts)}`)
+      // Every chat model of Pi's catalog, and nothing on another api.
+      expect(Object.values(counts).every((count) => count > 0)).toBe(true)
+      expect(offered).toHaveLength(
+        Object.values(counts).reduce((sum, count) => sum + count, 0),
+      )
+      const [first, second] = [secretOf('k1'), secretOf('k2')]
+      const keys = (from: number, secret = first) =>
+        mock.seen
+          .slice(from)
+          .map((request) =>
+            Object.entries(request.headers).filter(([, value]) =>
+              String(value).includes(secret),
+            ),
+          )
+      for (const [api, header] of Object.entries(keyHeaders)) {
+        const model = offered.find((item) => item.api === api)
+        if (!model) throw new Error(`no ${api} model`)
+        const placed: [string, string][] = [
+          [header, header === 'authorization' ? `Bearer ${first}` : first],
+        ]
+        // Earlier tool results would end the stand-in's tool call at once.
+        await pi.command({ type: 'new_session' })
+        let from = mock.seen.length
+        expect({
+          api,
+          ...(await pi.turn(provider, model.id, `Read ${toolPath}.`)),
+        }).toMatchObject({ api, text: serviceText, error: '' })
+        expect({ api, keys: keys(from) }).toEqual({
+          api,
+          keys: [placed, placed],
+        })
+        // Pi's own routing header stays on every api.
+        expect(mock.seen.at(-1)?.headers['x-opencode-session']).toBeString()
+        const replay = mock.seen.at(-1)
+        const shape = serviceShape(
+          new URL(replay?.path ?? '', mock.origin).pathname,
+        )
+        if (!shape) throw new Error(`unknown path ${replay?.path}`)
+        expect({
+          api,
+          replayed: replaysHistory(shape, replay?.body ?? '', toolResult),
+        }).toEqual({ api, replayed: true })
+
+        from = mock.seen.length
+        mock.service((request, response) => {
+          response.writeHead(307, {
+            location: `${mock.secondOrigin}${request.path}`,
+          })
+          response.end()
+        })
+        const redirected = await pi.turn(provider, model.id)
+        expect(redirected.text).toBe('')
+        expect(keys(from)).toEqual([placed])
+        expect(mock.second).toEqual([])
+        mock.service()
+      }
+      expect(JSON.stringify(mock.seen)).not.toContain(placeholderOf(provider))
+      expect(vault.reports).toEqual([])
+
+      // A 429 sets the first key aside for a while, whichever header it was in.
+      const api = 'google-generative-ai' satisfies keyof typeof keyHeaders
+      const google = offered.find((item) => item.api === api)?.id as string
+      const answer = (status: number, message: string) =>
+        mock.service((request, response) => {
+          if (status === 429) mock.service()
+          response.writeHead(status, {
+            'content-type': 'application/json',
+            'retry-after': '120',
+          })
+          response.end(
+            JSON.stringify({
+              error: {
+                code: status,
+                message: `${message} ${request.headers['x-goog-api-key']}`,
+              },
+            }),
+          )
+        })
+      let from = mock.seen.length
+      answer(429, 'quota')
+      expect(await pi.turn(provider, google, 'Say hello.')).toMatchObject({
+        text: serviceText,
+        error: '',
+      })
+      expect(
+        mock.seen
+          .slice(from)
+          .map((request) => request.headers['x-goog-api-key'])
+          .slice(0, 2),
+      ).toEqual([first, second])
+      // A 401 is reported once for the key that was sent, and never shown.
+      // The first key is still set aside, so no other account is left to try.
+      from = mock.seen.length
+      answer(401, 'bad key')
+      const refused = await pi.turn(provider, google, 'Say hello.')
+      expect(refused.error).toContain('bad key')
+      expect(
+        mock.seen
+          .slice(from)
+          .map((request) => request.headers['x-goog-api-key']),
+      ).toEqual([second])
+      expect(vault.reports.map((item) => item.credentialId)).toEqual(['k2'])
+      for (const secret of [first, second])
+        expect(pi.output()).not.toContain(secret)
+    },
+  )
+
+  test("a person's own opencode-go key is sent unchanged on every api", async () => {
+    const provider = 'opencode-go'
+    const { mock, vault, pi, models } = await world(provider, {
+      [provider]: { type: 'api_key', key: 'user-own-key' },
+    })
+    const offered = await models()
+    for (const [api, header] of Object.entries(keyHeaders)) {
+      const model = offered.find((item) => item.api === api)
+      if (!model) throw new Error(`no ${api} model`)
+      expect(await pi.turn(provider, model.id, 'Say hello.')).toMatchObject({
+        error: '',
+      })
+      expect(mock.seen.at(-1)?.headers[header]).toBe(
+        header === 'authorization' ? 'Bearer user-own-key' : 'user-own-key',
+      )
+    }
+    expect(vault.reads).toEqual([])
+  })
+})

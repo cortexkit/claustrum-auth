@@ -16,6 +16,7 @@ import {
 import { setTestEnv } from '../../core/test/env.ts'
 import { vaultRowFor } from '../../core/test/fakes.ts'
 import { installVaultHost } from '../../core/test/host.ts'
+import { serviceReply, serviceUsage } from '../../core/test/opencode-service.ts'
 import { installRoutingAccessor } from '../../core/test/routing-accessor-fixture.ts'
 import { capacityRouting, routing } from '../../core/test/routing-fixtures.ts'
 import { createTestCore } from '../../core/test-entry.ts'
@@ -23,7 +24,7 @@ import { createPiExtension, placeholderKey } from '../src/extension.ts'
 import { agentDir } from './harness.ts'
 
 async function turn(
-  provider: 'deepseek' | 'cerebras',
+  provider: 'deepseek' | 'cerebras' | 'opencode-go',
   ownKey = false,
   retry: false | 402 | 429 = false,
   redirect = false,
@@ -36,6 +37,8 @@ async function turn(
     cacheRetention?: SimpleStreamOptions['cacheRetention']
     onRead?: () => void
     onSend?: () => void
+    /** Answer as OpenCode's service does, on this pi-ai api. */
+    api?: string
   } = {},
 ) {
   const base = supportedProviders.find((row) => row.service === provider)
@@ -143,7 +146,7 @@ async function turn(
       {
         provider,
         id: 'sent-model',
-        api: 'openai-completions',
+        api: routingExpectation.api ?? 'openai-completions',
         baseUrl: `${entry.origins[0]}/v1`,
         input: ['text'],
         output: ['text'],
@@ -152,7 +155,11 @@ async function turn(
         contextWindow: 128000,
         maxTokens: 100,
       },
-      { messages: [] },
+      {
+        messages: routingExpectation.api
+          ? [{ role: 'user', content: 'hello', timestamp: 1 }]
+          : [],
+      },
       {
         sessionId: 'pi-session',
         signal: routingExpectation.signal,
@@ -162,6 +169,12 @@ async function turn(
           routingExpectation.onSend?.()
           requests++
           const request = new Request(input, init)
+          if (provider === 'opencode-go') {
+            const reply = serviceReply(new URL(request.url).pathname, '{}')
+            return new Response(reply, {
+              headers: { 'content-type': 'text/event-stream' },
+            })
+          }
           includeUsage = (await request.json()).stream_options
           expect(request.headers.get('authorization')).toBe(
             ownKey
@@ -200,7 +213,8 @@ async function turn(
       message.stopReason,
       `Pi ended after ${requests} provider request(s): ${message.errorMessage ?? 'no error message'}`,
     ).toBe('stop')
-    expect(includeUsage).toEqual({ include_usage: true })
+    if (provider !== 'opencode-go')
+      expect(includeUsage).toEqual({ include_usage: true })
     return message
   } finally {
     await handlers.session_shutdown?.({}, context)
@@ -258,6 +272,28 @@ for (const provider of ['deepseek', 'cerebras'] as const) {
     expect(sessions.every((session) => session === 'pi-session')).toBe(true)
   })
 }
+
+test.each([
+  ['openai-completions', 'chat'],
+  ['openai-responses', 'responses'],
+  ['anthropic-messages', 'messages'],
+  ['google-generative-ai', 'generateContent'],
+] as const)(
+  'Pi bills an opencode-go reply on %s by its own shape',
+  async (api, shape) => {
+    const { reports } = captureBilling()
+    await turn('opencode-go', false, false, false, undefined, undefined, {
+      api,
+    })
+    const billing = reports.filter((report) => report.kind === 'billing')
+    expect(billing).toHaveLength(1)
+    expect(billing[0]).toMatchObject({
+      provider: 'opencode-go',
+      outcome: 'completed',
+    })
+    expect(billing[0]?.usage).toEqual(serviceUsage[shape])
+  },
+)
 
 test('Pi leaves a user key unbilled even when the routing accessor is installed', async () => {
   const { reports } = captureBilling()

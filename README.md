@@ -16,12 +16,12 @@ Setup detects the hosts and registers the appropriate package: `@cortexkit/openc
 
 - Reads provider keys from the vault. It offers no local sign-in and stores no provider key on disk; the host keeps only a placeholder that holds no secret.
 - Uses vault accounts in their set order, and moves to the next account on 401, 429 or a confirmed empty-balance 402 from DeepSeek or OpenRouter.
-- Sends keys only as `Authorization: Bearer` to allowlisted provider origins.
+- Sends each key only in the provider's own key header, and only to allowlisted provider origins.
 - Provides a `/claustrum` text menu for vault status, account order, provider ownership and refusal reasons.
 
 ## Supported providers
 
-The entries below come from the [provider table](packages/core/src/providers.ts). Cells show the host's provider id; `—` means the plugin does not offer that provider on that host. Only models using bearer authentication are served, not every model in a provider's catalog.
+The entries below come from the [provider table](packages/core/src/providers.ts). Cells show the host's provider id; `—` means the plugin does not offer that provider on that host. For most providers only models using bearer authentication are served, not every model in a provider's catalog. OpenCode Go and OpenCode Zen are served with their OpenAI-, Anthropic- and Google-shaped models; Pi leaves out their classifiers.
 
 | Provider | OpenCode 1 | OpenCode 2 | Pi |
 | --- | --- | --- | --- |
@@ -50,7 +50,7 @@ Google's Gemini API key is served under `google-platform`, a provider the plugin
 - [Setup and activation](docs/setup.md): enrollment, grants, host selection and activation.
 - [Commands](docs/commands.md): the `/claustrum` menu, account ordering and ownership.
 - [Providers](docs/providers.md): provider ids, host availability, origins and model restrictions.
-- [Security](docs/security.md): bearer-only placement, origin checks, redirects and key scrubbing.
+- [Security](docs/security.md): key placement, origin checks, redirects and key scrubbing.
 - [Troubleshooting](docs/troubleshooting.md): refusal messages and recovery steps.
 - [OpenCode 1](docs/opencode1.md), [OpenCode 2](docs/opencode2.md) and [Pi integration](docs/pi-spike.md): host-specific behaviour.
 - [Release](docs/release.md): packaging and publishing.

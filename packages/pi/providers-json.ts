@@ -12,7 +12,7 @@ import {
   reservedUnlessApiKey,
   supportedProviders,
 } from '../core/src/providers.ts'
-import { bearerApi, type ServedApi } from './src/models.ts'
+import { type ServedApi, servedApis } from './src/models.ts'
 
 export const providersSchema = 'claustrum-auth-providers/v1'
 
@@ -21,6 +21,7 @@ interface HostModels {
   skip_prefixes?: readonly string[]
   refused_packages?: readonly string[]
   api?: ServedApi
+  apis?: readonly ServedApi[]
 }
 export interface PublishedProvider {
   service: string
@@ -59,12 +60,15 @@ function hostModels(
       ...copied,
       refused_packages: entry.refusedPackages?.[host] ?? [],
     }
-  const api = mirror?.piApi ?? bearerApi(piModels(provider))
+  const apis = servedApis(entry, piModels(provider))
+  const [api] = apis
   // The plugin registers nothing for such a provider, so listing it here
   // would promise models it never offers.
   if (!api)
-    throw new Error(`${entry.service}: Pi's catalog has no bearer models`)
-  return { ...copied, api }
+    throw new Error(
+      `${entry.service}: Pi's catalog has no models the plugin serves`,
+    )
+  return { ...copied, api, ...(apis.length > 1 ? { apis } : {}) }
 }
 
 export function publishedProviders(

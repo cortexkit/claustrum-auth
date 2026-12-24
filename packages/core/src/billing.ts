@@ -7,7 +7,7 @@ import {
   reportRouting,
   sessionCachePolicy,
 } from '@cortexkit/common-auth/routing-accessor'
-import type { ProviderEntry } from './providers.js'
+import type { BillingSemantics, ProviderEntry } from './providers.js'
 import { routingProviderName } from './providers.js'
 
 const object = (value: unknown): value is Record<string, unknown> =>
@@ -33,7 +33,24 @@ function count(
 
 interface RawBillingUsage {
   counts: BillingUsage
+  semantics: BillingSemantics
   opencode: boolean
+}
+
+// A service can answer in several protocols, whatever header the key was sent
+// in, so the reply itself decides how its usage is read.
+function replySemantics(
+  entry: ProviderEntry,
+  value: unknown,
+): BillingSemantics | undefined {
+  const shapes = entry.replyBilling
+  if (!shapes || !object(value)) return entry.billing
+  if (value.type === 'message' || value.type === 'message_delta')
+    return shapes.messages
+  if (object(value.usageMetadata)) return shapes.generateContent
+  if (object(value.usage) && 'total_input_tokens' in value.usage)
+    return shapes.interactions
+  return entry.billing
 }
 
 /** Retain measured totals without deriving values that later chunks can change. */
@@ -41,14 +58,14 @@ function rawBillingUsage(
   entry: ProviderEntry,
   value: unknown,
 ): RawBillingUsage | undefined {
-  const semantics = entry.billing
+  const semantics = replySemantics(entry, value)
   if (!semantics) return undefined
   const usage: BillingUsage = {}
   const tokens =
     object(value) && object(value.usage) && object(value.usage.opencode)
       ? value.usage.opencode.tokens
       : undefined
-  const opencode = !!semantics.opencodeTokens && object(tokens)
+  const opencode = !!entry.billing?.opencodeTokens && object(tokens)
   if (opencode) {
     for (const [field, path] of [
       ['input', 'input'],
@@ -73,11 +90,13 @@ function rawBillingUsage(
       if (measured !== undefined) usage[field] = measured
     }
   }
-  return Object.keys(usage).length ? { counts: usage, opencode } : undefined
+  return Object.keys(usage).length
+    ? { counts: usage, semantics, opencode }
+    : undefined
 }
 
 function finalizedUsage(
-  entry: ProviderEntry,
+  semantics: BillingSemantics | undefined,
   counts: BillingUsage | undefined,
   opencode: boolean,
 ): BillingUsage | undefined {
@@ -88,13 +107,13 @@ function finalizedUsage(
       usage.cacheWrite = (usage.cacheWrite5m ?? 0) + (usage.cacheWrite1h ?? 0)
     usage.reasoningIncludedInOutput = true
   } else {
-    if (usage.input !== undefined && entry.billing?.promptIncludesCache)
+    if (usage.input !== undefined && semantics?.promptIncludesCache)
       usage.input = Math.max(
         0,
         usage.input - (usage.cacheRead ?? 0) - (usage.cacheWrite ?? 0),
       )
-    if (entry.billing?.reasoningIncludedInOutput !== undefined)
-      usage.reasoningIncludedInOutput = entry.billing.reasoningIncludedInOutput
+    if (semantics?.reasoningIncludedInOutput !== undefined)
+      usage.reasoningIncludedInOutput = semantics.reasoningIncludedInOutput
   }
   return usage
 }
@@ -105,7 +124,9 @@ export function billingUsage(
   value: unknown,
 ): BillingUsage | undefined {
   const raw = rawBillingUsage(entry, value)
-  return raw ? finalizedUsage(entry, raw.counts, raw.opencode) : undefined
+  return raw
+    ? finalizedUsage(raw.semantics, raw.counts, raw.opencode)
+    : undefined
 }
 
 /** The accessor can be installed or released after the plugin starts. */
@@ -137,7 +158,8 @@ class ResponseCompletion {
     if (
       value.type === 'response.completed' ||
       value.type === 'response.incomplete' ||
-      value.type === 'message_stop'
+      value.type === 'message_stop' ||
+      value.event_type === 'interaction.completed'
     )
       this.completed = true
     if (Array.isArray(value.choices)) {
@@ -186,6 +208,7 @@ export class BillingAttempt extends ResponseCompletion {
   private responseId?: string
   private rawUsage?: BillingUsage
   private rawOpenCodeUsage?: BillingUsage
+  private semantics?: BillingSemantics
   private status?: number
   private ended = false
 
@@ -209,7 +232,8 @@ export class BillingAttempt extends ResponseCompletion {
       this.outputStarted = true
     if (
       value.type === 'content_block_start' ||
-      value.type === 'content_block_delta'
+      value.type === 'content_block_delta' ||
+      value.event_type === 'step.delta'
     )
       this.outputStarted = true
     if (Array.isArray(value.choices)) {
@@ -235,11 +259,14 @@ export class BillingAttempt extends ResponseCompletion {
     }
     // Messages reports initial usage and the response ID on message_start's
     // nested message, and updates usage on the top-level message_delta.
+    // Google's Interactions nest both in the event's interaction.
     const response = object(value.response)
       ? value.response
-      : value.type === 'message_start' && object(value.message)
-        ? value.message
-        : value
+      : object(value.interaction)
+        ? value.interaction
+        : value.type === 'message_start' && object(value.message)
+          ? value.message
+          : value
     if (!this.pi && typeof response.id === 'string')
       this.responseId = response.id
     else if (!this.pi && typeof response.responseId === 'string')
@@ -250,6 +277,7 @@ export class BillingAttempt extends ResponseCompletion {
       // generic prompt totals, even if the namespaces arrive in different chunks.
       this.rawOpenCodeUsage = { ...this.rawOpenCodeUsage, ...raw.counts }
     } else if (raw) {
+      this.semantics = raw.semantics
       this.rawUsage = { ...this.rawUsage, ...raw.counts }
     }
   }
@@ -285,7 +313,7 @@ export class BillingAttempt extends ResponseCompletion {
     const warming = sessionCachePolicy(this.sessionId)?.keep_warm
     const implicit = this.entry.billing?.implicitCache
     const usage = finalizedUsage(
-      this.entry,
+      this.semantics,
       this.rawOpenCodeUsage ?? this.rawUsage,
       this.rawOpenCodeUsage !== undefined,
     )

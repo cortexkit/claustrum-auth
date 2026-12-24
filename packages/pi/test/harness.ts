@@ -24,6 +24,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { ScopedInventoryRow } from '@cortexkit/claustrum-client'
 import { writeJsonAtomic } from '@cortexkit/common-auth/fs'
+import { serviceReply } from '../../core/test/opencode-service.ts'
 import {
   anthropicStream,
   responsesToolEvents,
@@ -391,6 +392,7 @@ export async function mockProvider() {
   let secondOrigin = ''
   let platformRequests = 0
   let refusePlatform = false
+  let service: Handler | undefined
   const ok = (request: SeenRequest, response: ServerResponse) =>
     request.path.endsWith('/responses')
       ? sse(response, responsesStream('served-ok'))
@@ -477,6 +479,12 @@ export async function mockProvider() {
         )
       else sse(response, responsesStream('platform-ok'))
     },
+    // OpenCode's own service, in the protocol of each path.
+    service(request, response, raw) {
+      if (service) return service(request, response, raw)
+      const { pathname } = new URL(request.path, origin)
+      sse(response, serviceReply(pathname, request.body) ?? '')
+    },
     // Google's Gemini API, `/v1beta/models/<id>:streamGenerateContent`: a
     // tool call carrying `geminiSignature` until the request holds a tool
     // result, then text.
@@ -518,6 +526,10 @@ export async function mockProvider() {
     second,
     refusePlatform: () => {
       refusePlatform = true
+    },
+    /** Answers the `service` scenario instead, until called without a handler. */
+    service: (handler?: Handler) => {
+      service = handler
     },
   }
 }

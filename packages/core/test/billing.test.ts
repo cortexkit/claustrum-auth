@@ -8,6 +8,12 @@ import { supportedProviders } from '../src/providers.ts'
 import { createFetch, fixtureEntries } from '../test-entry.ts'
 import { captureBilling } from './billing-fixtures.ts'
 import { bearer, harness, placeholder } from './fakes.ts'
+import {
+  type ServiceShape,
+  serviceReply,
+  serviceShape,
+  serviceUsage,
+} from './opencode-service.ts'
 import { anthropicStream, platformModels } from './platform-wire.ts'
 
 test('disabled billing observer preserves response identity without taking a reader or parsing JSON', () => {
@@ -41,14 +47,19 @@ test.each(supportedProviders)(
         cache_creation_input_tokens: 11,
       },
       perf_metrics: { 'cached-prompt-tokens': 35 },
-      // Gemini's own counters; every other entry ignores them.
-      usageMetadata: {
-        promptTokenCount: 50,
-        candidatesTokenCount: 12,
-        cachedContentTokenCount: 20,
-        thoughtsTokenCount: 8,
-        totalTokenCount: 70,
-      },
+      // Gemini's own counters; every other entry ignores them, except the
+      // two services that answer in Gemini's shape too (tested below).
+      ...(entry.replyBilling
+        ? {}
+        : {
+            usageMetadata: {
+              promptTokenCount: 50,
+              candidatesTokenCount: 12,
+              cachedContentTokenCount: 20,
+              thoughtsTokenCount: 8,
+              totalTokenCount: 70,
+            },
+          }),
     })
     let expected: Record<string, unknown> =
       entry.service === 'typesafe'
@@ -351,6 +362,75 @@ test('split OpenCode write lifetimes are summed from their latest raw counts', (
     cache_write_1h: 4,
     reasoning_included_in_output: true,
   })
+})
+
+const sseReply = (...events: object[]) =>
+  events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('')
+
+test.each(
+  ['opencode-go', 'opencode-zen'].flatMap((service) =>
+    (
+      [
+        '/inference/openai/v1/chat/completions',
+        '/inference/openai/v1/responses',
+        '/inference/anthropic/v1/messages',
+        '/inference/google/v1beta/models/m:streamGenerateContent',
+        '/inference/google/v1beta/interactions',
+      ] as const
+    ).map((path) => [service, path] as const),
+  ),
+)(
+  '%s bills a reply of %s by the shape of that reply',
+  async (service, path) => {
+    const { reports } = captureBilling()
+    await observeBillingResponse(
+      streamAttempt(service),
+      new Response(serviceReply(path, '{}'), {
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+    ).text()
+    expect(reports).toHaveLength(1)
+    expect(reports[0]).toMatchObject({ outcome: 'completed', status: 200 })
+    expect(reports[0]?.usage).toEqual(
+      serviceUsage[serviceShape(path) as ServiceShape],
+    )
+  },
+)
+
+test('OpenCode token accounting also wins inside a messages and an interactions reply', async () => {
+  const opencode = {
+    tokens: { input: 21, output: 6, reasoning: 1, cache_read: 2 },
+  }
+  for (const body of [
+    sseReply(
+      {
+        type: 'message_start',
+        message: { type: 'message', usage: { input_tokens: 900 } },
+      },
+      {
+        type: 'message_delta',
+        usage: { input_tokens: 900, output_tokens: 900, opencode },
+      },
+      { type: 'message_stop' },
+    ),
+    sseReply({
+      event_type: 'interaction.completed',
+      interaction: { usage: { total_input_tokens: 900, opencode } },
+    }),
+  ]) {
+    const { reports } = captureBilling()
+    await observeBillingResponse(
+      streamAttempt('opencode-go'),
+      new Response(body, { headers: { 'content-type': 'text/event-stream' } }),
+    ).text()
+    expect(reports[0]?.usage).toEqual({
+      input: 21,
+      output: 6,
+      cache_read: 2,
+      reasoning: 1,
+      reasoning_included_in_output: true,
+    })
+  }
 })
 
 test.each(['terminal-redirect', 'transport-error', 'redirect-limit'] as const)(

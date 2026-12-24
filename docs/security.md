@@ -26,7 +26,7 @@ that OpenCode has a usable model. Unknown, mixed-service and dedicated-plugin
 rows are not a way to add arbitrary endpoints. OpenAI/ChatGPT, Anthropic and
 Google are reserved for their dedicated plugins.
 
-## One key header per provider
+## One key header per request
 
 Keys are placed only in the provider's allowed header after the destination
 and placement checks pass. The default is `Authorization: Bearer`. The
@@ -46,10 +46,15 @@ those carriers, rejects key-like query parameters, and sends the vault key in
 `x-api-key` only, with `Authorization` removed. The only allowed origin is
 `https://api.anthropic.com`. The plugin adds no Claude Code headers or betas.
 
-OpenCode Go and Zen contain both bearer and non-bearer models. Only the bearer
-routes are served. Pi registers one eligible OpenAI-completions or
-OpenAI-responses API per provider and hides models using other APIs while the
-provider is vault-owned. See [provider details](providers.md).
+OpenCode Go and Zen pick a driver per model, and the drivers use different key
+headers. For these two services the key goes out in the header the driver chose:
+`Authorization: Bearer`, `x-api-key` or `x-goog-api-key`. Exactly one may carry
+the placeholder; the others are removed. The only allowed origin is
+`https://opencode.ai`, and with `x-goog-api-key` only Google's generateContent
+and Interactions paths are served. For every other provider, Pi registers one
+eligible OpenAI-completions or OpenAI-responses API and hides models using other
+APIs while the provider is vault-owned. See
+[provider details](providers.md#opencode-go-and-opencode-zen).
 
 ## Redirects
 
@@ -57,7 +62,8 @@ provider is vault-owned. See [provider details](providers.md).
   It follows only same-origin redirects, rechecking the destination before
   each send, and limits the redirect chain. It does not follow a cross-origin
   redirect or a redirect URL containing the served key. Pi does not follow any
-  redirect on a vault-served `anthropic-platform` request.
+  redirect on a vault-served `anthropic-platform` request, and neither host
+  follows one when the key of OpenCode Go or Zen is in `x-api-key`.
 - **OpenCode 2 HTTP with a dedicated key header (`x-goog-api-key` or `x-api-key`):** the
   plugin checks placement, origin and API path before reading the vault, then
   sends the request once using `globalThis.fetch` with manual redirects. The

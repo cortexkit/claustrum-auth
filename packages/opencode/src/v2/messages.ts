@@ -1,6 +1,8 @@
 import {
   accountRefusalText,
   ClaustrumAuthError,
+  keyHeaderNames,
+  type ProviderEntry,
   routingRefusalText,
   signInText,
 } from '@cortexkit/claustrum-auth-core'
@@ -44,7 +46,15 @@ export function accountMissingText(provider: string) {
   return `claustrum-auth plugin: the vault has no account id for this ${provider} key on this computer yet, so the key can't be used here. Nothing was sent.`
 }
 
-export function placementText(provider: string, header: string) {
+export function placementText(
+  provider: string,
+  header: string,
+  entry?: ProviderEntry,
+) {
+  // A provider with several key headers takes the key in exactly one of them.
+  const several = entry && keyHeaderNames(entry)
+  if (several)
+    return `claustrum-auth plugin: this request does not carry the key for ${provider} in exactly one of the headers ${several}, so it was not sent.`
   // The installer names the first header that carries the placeholder; when
   // that is Authorization itself, the refusal is that another one does too.
   if (header.toLowerCase() === 'authorization')
@@ -68,20 +78,16 @@ export function handshakeOriginText(
 
 type Refusal = ClaustrumAuthError['code']
 
-function refusalText(
-  code: Refusal,
-  provider: string,
-  origins: readonly string[],
-) {
+function refusalText(code: Refusal, provider: string, entry: ProviderEntry) {
   const shared = routingRefusalText(code) ?? accountRefusalText(code, provider)
   if (shared) return shared
   switch (code) {
     case 'origin-refused':
-      return originText(provider, origins)
+      return originText(provider, entry.origins)
     case 'api-refused':
-      return `claustrum-auth plugin: the vault key for ${provider} is only sent to Gemini's generateContent API; this request uses another API, so it was not sent.`
+      return `claustrum-auth plugin: the vault key for ${provider} is only sent to Gemini's generateContent API${entry.googleInteractions ? ' or Interactions API' : ''}; this request uses another API, so it was not sent.`
     case 'placement-refused':
-      return placementText(provider, 'a header other than Authorization')
+      return placementText(provider, 'a header other than Authorization', entry)
     case 'account-missing':
       return accountMissingText(provider)
     case 'account-path-invalid':
@@ -124,7 +130,7 @@ function refusalOf(error: unknown): Refusal | undefined {
 export function servingError(
   error: unknown,
   provider: string,
-  origins: readonly string[],
+  entry: ProviderEntry,
 ): Error {
   // Flatten first: the adapter rethrows what this returns, so an error still
   // carrying a consumer `kind` would be read as the consumer's own refusal.
@@ -133,7 +139,7 @@ export function servingError(
   const code = refusalOf(error)
   if (code) {
     const fixed = new ClaustrumAuthError(code)
-    fixed.message = signInText(code, refusalText(code, provider, origins))
+    fixed.message = signInText(code, refusalText(code, provider, entry))
     return fixed
   }
   if (error instanceof ClaustrumCredentialError)

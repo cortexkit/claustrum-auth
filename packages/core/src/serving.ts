@@ -12,7 +12,7 @@ import {
   redactResponse,
   rewriteAccount,
 } from './placement.js'
-import type { ProviderEntry } from './providers.js'
+import type { Placement, ProviderEntry } from './providers.js'
 
 export type ServingConsumer = Pick<
   ClaustrumConsumer,
@@ -48,15 +48,19 @@ export function placeReceipt(
   headers: Headers,
   entry: ProviderEntry,
   receipt: ClaustrumScopedAttempt,
+  // Where the request carried the placeholder, as `checkPlacement` returned it.
+  placed: Placement,
 ) {
   const target = rewriteAccount(url, entry, receipt.assertedAccountIdentity)
   const edited = new Headers(headers)
-  if (entry.placement && entry.placement !== 'bearer') {
-    // The provider reads its own key header, not Authorization. Drop any
-    // Bearer placeholder or unrelated authorization instead of forwarding it.
-    edited.delete('authorization')
-    edited.set(entry.placement, receipt.accessToken)
-  } else edited.set('authorization', `Bearer ${receipt.accessToken}`)
+  // The service reads the key from one header. Drop whatever else could name a
+  // credential to it instead of forwarding it.
+  if (placed !== 'bearer') edited.delete('authorization')
+  for (const kind of entry.placements ?? [])
+    if (kind !== 'bearer') edited.delete(kind)
+  if (placed === 'bearer')
+    edited.set('authorization', `Bearer ${receipt.accessToken}`)
+  else edited.set(placed, receipt.accessToken)
   return { url: target, headers: edited }
 }
 
@@ -72,11 +76,13 @@ export function servingCallbacks(
 ) {
   return {
     async request(url: URL, headers: Headers, signal?: AbortSignal) {
-      if (
-        checkPlacement(url, headers, options.placeholder, options.entry) ===
-        'foreign'
+      const placed = checkPlacement(
+        url,
+        headers,
+        options.placeholder,
+        options.entry,
       )
-        return undefined
+      if (placed === 'foreign') return undefined
       await waitForFirstRoster(options.consumer, signal)
       const route = orderedRoutes(options)[0]
       if (!route) throw new ClaustrumAuthError('no-vault-account')
@@ -86,8 +92,8 @@ export function servingCallbacks(
       const observation = limits?.observe(route)
       const receipt = await options.consumer.authorize(route, signal)
       try {
-        const draft = placeReceipt(url, headers, options.entry, receipt)
-        return { ...draft, receipt, route, limits, observation }
+        const draft = placeReceipt(url, headers, options.entry, receipt, placed)
+        return { ...draft, placed, receipt, route, limits, observation }
       } catch (error) {
         throw redactError(error, [receipt.accessToken])
       }

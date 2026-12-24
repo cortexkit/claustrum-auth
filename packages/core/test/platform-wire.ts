@@ -19,7 +19,7 @@ export const toolPath = 'platform-notes.txt'
 
 const toolArgs = JSON.stringify({ path: toolPath })
 
-export function responsesToolEvents(id: string) {
+export function responsesToolEvents(id: string, args = toolArgs) {
   const tool = {
     type: 'function_call',
     id: `fc_${id}`,
@@ -28,7 +28,7 @@ export function responsesToolEvents(id: string) {
   }
   const done = {
     ...tool,
-    arguments: toolArgs,
+    arguments: args,
     status: 'completed',
   }
   return [
@@ -66,7 +66,12 @@ export function responsesToolEvents(id: string) {
   ]
 }
 
-export function anthropicStream(id: string, tool: boolean, text: string) {
+export function anthropicStream(
+  id: string,
+  tool: boolean,
+  text: string,
+  args = toolArgs,
+) {
   const event = (type: string, fields: object = {}) =>
     `event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`
   const start = (index: number, content_block: object) =>
@@ -106,7 +111,7 @@ export function anthropicStream(id: string, tool: boolean, text: string) {
           }),
           delta(1, {
             type: 'input_json_delta',
-            partial_json: toolArgs,
+            partial_json: args,
           }),
           stop(1),
         ]
@@ -124,6 +129,85 @@ export function anthropicStream(id: string, tool: boolean, text: string) {
     }),
     event('message_stop'),
   ].join('')
+}
+
+/**
+ * A reply of Google's Interactions API in the event order and with the fields
+ * OpenCode's own recordings show (github.com/anomalyco/opencode at v2.6.7,
+ * packages/ai/test/fixtures/recordings/{opencode,google-interactions}).
+ */
+export function interactionsStream(
+  signature: string,
+  reply: { text: string } | { name: string; args: object },
+) {
+  const events = [
+    {
+      event_type: 'interaction.created',
+      interaction: { object: 'interaction', model: 'mock-gemini' },
+    },
+    { event_type: 'step.start', index: 0, step: { type: 'thought' } },
+    {
+      event_type: 'step.delta',
+      index: 0,
+      delta: { type: 'thought_signature', signature },
+    },
+    { event_type: 'step.stop', index: 0 },
+    ...('text' in reply
+      ? [
+          {
+            event_type: 'step.start',
+            index: 1,
+            step: { type: 'model_output' },
+          },
+          {
+            event_type: 'step.delta',
+            index: 1,
+            delta: { type: 'text', text: reply.text },
+          },
+        ]
+      : [
+          {
+            event_type: 'step.start',
+            index: 1,
+            step: {
+              type: 'function_call',
+              id: 'call_1',
+              name: reply.name,
+              arguments: {},
+              signature,
+            },
+          },
+          {
+            event_type: 'step.delta',
+            index: 1,
+            delta: {
+              type: 'arguments_delta',
+              arguments: JSON.stringify(reply.args),
+            },
+          },
+        ]),
+    { event_type: 'step.stop', index: 1 },
+    {
+      event_type: 'interaction.completed',
+      interaction: {
+        object: 'interaction',
+        status: 'text' in reply ? 'completed' : 'requires_action',
+        usage: {
+          total_tokens: 20,
+          total_input_tokens: 11,
+          total_cached_tokens: 4,
+          total_output_tokens: 3,
+          total_thought_tokens: 6,
+        },
+      },
+    },
+  ]
+  return `${events
+    .map(
+      (event) =>
+        `event: ${event.event_type}\ndata: ${JSON.stringify(event)}\n\n`,
+    )
+    .join('')}event: done\ndata: [DONE]\n\n`
 }
 
 // Match only the wire fields, not host logs or the name of the selected model.

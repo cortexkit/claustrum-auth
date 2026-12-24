@@ -25,6 +25,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { hostEnrollmentPaths } from '@cortexkit/common-auth/claustrum'
 import { writeJsonAtomic } from '@cortexkit/common-auth/fs'
+import { serviceReply } from '../../../core/test/opencode-service.ts'
 import { apiKeyRow } from '../../../core/test/vault-rows.ts'
 import { scratchRoot } from '../scratch-root.ts'
 import type { VaultControl } from './fixture-plugin.ts'
@@ -137,6 +138,8 @@ export type Reply =
       headers?: Record<string, string>
     }
   | { kind: 'redirect'; status: number; location: string }
+  /** OpenCode's own service: a reply in the protocol of the request's path. */
+  | { kind: 'service' }
   | { kind: 'sse-error'; message: string }
   | { kind: 'reset' }
 
@@ -225,7 +228,15 @@ export async function startMock(): Promise<Mock> {
       try {
         stream = JSON.parse(body).stream === true
       } catch {}
-      if (recorded.title) return sendOk(res, stream, 'E2E title')
+      const service = () => {
+        const { pathname } = new URL(recorded.path, mock.origin)
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.end(serviceReply(pathname, body))
+      }
+      if (recorded.title)
+        return /chat\/completions/u.test(recorded.path)
+          ? sendOk(res, stream, 'E2E title')
+          : service()
       const reply = mock.reply(recorded)
       switch (reply.kind) {
         case 'ok':
@@ -235,6 +246,8 @@ export async function startMock(): Promise<Mock> {
             reply.text ?? 'hello from the mock',
             reply.finish,
           )
+        case 'service':
+          return service()
         case 'status':
           res.writeHead(reply.status, {
             'content-type': 'application/json',

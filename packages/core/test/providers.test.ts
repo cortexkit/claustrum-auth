@@ -275,6 +275,19 @@ test('every live entry maps its fleet ids to a host id on each host it lists', (
     'google-platform': 'x-goog-api-key',
     'anthropic-platform': 'x-api-key',
   })
+  // Only OpenCode's own two services take the key in more than one header.
+  expect(
+    Object.fromEntries(
+      supportedProviders.flatMap((entry) =>
+        entry.placements || entry.googleInteractions || entry.replyBilling
+          ? [[entry.service, entry.placements]]
+          : [],
+      ),
+    ),
+  ).toEqual({
+    'opencode-go': ['bearer', 'x-api-key', 'x-goog-api-key'],
+    'opencode-zen': ['bearer', 'x-api-key', 'x-goog-api-key'],
+  })
 })
 
 test('each shipped origin is the provider API host, and no other host of it is allowed', () => {

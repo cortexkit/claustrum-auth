@@ -106,6 +106,9 @@ export const table: readonly ProviderEntry[] = [
   ...(env('CLAUSTRUM_AUTH_E2E_CLOUDFLARE') === '1' ? supportedProviders : [])
     .filter((entry) => entry.service === 'cloudflare-workers-ai')
     .map((entry) => ({ ...entry, origins: [ORIGIN] })),
+  ...(env('CLAUSTRUM_AUTH_E2E_OPENCODE_GO') === '1' ? supportedProviders : [])
+    .filter((entry) => entry.service === 'opencode-go')
+    .map((entry) => ({ ...entry, origins: [ORIGIN] })),
   classA('fixture-a'),
   {
     ...base('fixture-b'),
@@ -216,23 +219,28 @@ const plugin = {
     // Registered before the installer, so they see each transport as the
     // host built it.
     const observers: { dispose(): Promise<void> }[] = []
-    // The host builds Cloudflare's URL itself, from the account id it was
-    // given. Record that URL, then send the request to the mock instead.
-    if (env('CLAUSTRUM_AUTH_E2E_CLOUDFLARE') === '1')
+    // These run on the host's own catalog, so the host builds the provider's
+    // real URL itself. Record it, then send the request to the mock instead.
+    for (const [flag, providerID, event] of [
+      ['CLOUDFLARE', 'cloudflare-workers-ai', 'cloudflare-url'],
+      ['OPENCODE_GO', 'opencode-go', 'opencode-go-url'],
+    ] as const) {
+      if (env(`CLAUSTRUM_AUTH_E2E_${flag}`) !== '1') continue
       observers.push(
         await ctx.session.hook(
           'http.request',
           (draft) => {
             const built = new URL(draft.request.url)
-            log('cloudflare-url', { kind: draft.kind, url: built.href })
+            log(event, { kind: draft.kind, url: built.href })
             draft.request = new Request(
               new URL(`${built.pathname}${built.search}`, ORIGIN),
               draft.request,
             )
           },
-          { providerID: 'cloudflare-workers-ai' },
+          { providerID },
         ),
       )
+    }
     for (const provider of [
       ...ids,
       ...confined.filter((id) => !ids.includes(id)),

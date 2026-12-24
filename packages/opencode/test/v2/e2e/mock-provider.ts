@@ -5,6 +5,7 @@
 // exactly what reached the wire. Values recorded here are loopback test
 // credentials served by the fake vault, never production secrets.
 import { createServer, type Socket } from 'node:net'
+import { serviceReply } from '../../../../core/test/opencode-service.ts'
 import {
   anthropicStream,
   responsesToolEvents,
@@ -43,7 +44,7 @@ export type Behavior =
       headers?: Record<string, string>
     }
   /** A 400 whose body and `x-echo` header repeat the bearer it received. */
-  | { type: 'echo-error' }
+  | { type: 'echo-error'; status?: number }
   /** A 200 stream whose error event repeats the bearer it received. */
   | { type: 'echo-sse' }
   /** A redirect to `location(bearer)`, built from the bearer it received. */
@@ -145,7 +146,9 @@ export function completion(text: string) {
 }
 
 const bearerOf = (headers: Headers) =>
-  /^Bearer (.+)$/i.exec(headers.get('authorization') ?? '')?.[1] ?? ''
+  /^Bearer (.+)$/i.exec(headers.get('authorization') ?? '')?.[1] ??
+  headers.get('x-goog-api-key') ??
+  ''
 
 export interface MockProvider {
   readonly url: string
@@ -159,6 +162,8 @@ export interface MockProvider {
   /** Request lines the reset origin read, with any bearer value removed. */
   readonly resets: string[]
   readonly records: WireRecord[]
+  /** Answer as OpenCode's own service does, in the protocol of each path. */
+  service: boolean
   /** Queues what the next agent-loop requests get, in order. */
   next(...behaviors: Behavior[]): void
   /** Queues what the next WebSocket upgrades of the mock origin get. */
@@ -263,13 +268,20 @@ export async function startMockProvider(): Promise<MockProvider> {
   const queue: Behavior[] = []
   const handshakes: HandshakeBehavior[] = []
   const frames: FrameBehavior[] = []
+  const provider = { service: false }
   let replies = 0
   let socketCount = 0
   const isResponses = (path: string) => path.endsWith('/responses')
   const isGeminiRedirectLanding = (path: string) =>
     path.startsWith('/redirect-landing/') && isGemini(path)
   const record = async (server: WireRecord['server'], request: Request) => {
-    const body = request.method === 'GET' ? '' : await request.text()
+    const sent = await request.arrayBuffer()
+    // OpenCode 2 compresses what it sends to OpenCode's own service.
+    const body = new TextDecoder().decode(
+      request.headers.get('content-encoding') === 'gzip'
+        ? Bun.gunzipSync(sent)
+        : sent,
+    )
     const url = new URL(request.url)
     const path = url.pathname
     const upgrade =
@@ -279,6 +291,7 @@ export async function startMockProvider(): Promise<MockProvider> {
       : !path.endsWith('chat/completions') &&
           !isResponses(path) &&
           !path.endsWith('/messages') &&
+          !path.endsWith('/interactions') &&
           !isGemini(path)
         ? 'other'
         : /"tools"\s*:/.test(body)
@@ -292,7 +305,8 @@ export async function startMockProvider(): Promise<MockProvider> {
       kind,
       authorization: request.headers.get('authorization'),
       headers: [...request.headers],
-      ...(isGemini(path) ||
+      ...(provider.service ||
+      isGemini(path) ||
       path.endsWith('/messages') ||
       path.startsWith('/platform/')
         ? { body }
@@ -371,6 +385,10 @@ export async function startMockProvider(): Promise<MockProvider> {
       if (entry.kind === 'handshake')
         return upgrade('other', request, server, entry)
       records.push(entry)
+      if (provider.service)
+        return new Response(serviceReply(entry.path, ''), {
+          headers: { 'content-type': 'text/event-stream' },
+        })
       if (isGeminiRedirectLanding(entry.path))
         return gemini('', 'title', 'other redirect landing')
       if (isResponses(entry.path))
@@ -425,7 +443,10 @@ export async function startMockProvider(): Promise<MockProvider> {
                 type: 'invalid_request_error',
               },
             },
-            { status: 400, headers: { 'x-echo': bearer } },
+            {
+              status: behavior.status ?? 400,
+              headers: { 'x-echo': bearer },
+            },
           )
         case 'echo-sse':
           return new Response(
@@ -442,6 +463,10 @@ export async function startMockProvider(): Promise<MockProvider> {
             headers: { 'content-type': 'text/event-stream' },
           })
         default:
+          if (provider.service)
+            return new Response(serviceReply(entry.path, entry.body ?? ''), {
+              headers: { 'content-type': 'text/event-stream' },
+            })
           if (isGeminiRedirectLanding(entry.path))
             return gemini('', 'title', 'same redirect landing')
           if (isGemini(entry.path))
@@ -482,7 +507,7 @@ export async function startMockProvider(): Promise<MockProvider> {
   await new Promise<void>((resolve) => reset.listen(0, '127.0.0.1', resolve))
   const address = reset.address()
   const resetPort = typeof address === 'object' && address ? address.port : 0
-  return {
+  return Object.assign(provider, {
     url: `http://127.0.0.1:${mock.port}`,
     otherURL: `http://127.0.0.1:${other.port}`,
     resetURL: `http://127.0.0.1:${resetPort}`,
@@ -517,5 +542,5 @@ export async function startMockProvider(): Promise<MockProvider> {
       for (const socket of sockets) socket.destroy()
       await new Promise<void>((resolve) => reset.close(() => resolve()))
     },
-  }
+  } satisfies Omit<MockProvider, 'service'>)
 }

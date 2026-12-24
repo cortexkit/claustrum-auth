@@ -81,6 +81,68 @@ test('routing OC1 asks for google-platform as google with the model id from the 
   )
 })
 
+test.each([
+  [
+    'x-api-key',
+    '/inference/go/anthropic/v1/messages',
+    '{"model":"claude-haiku-5-5"}',
+    'claude-haiku-5-5',
+  ],
+  [
+    'x-goog-api-key',
+    '/inference/go/google/v1beta/models/gemini-4-argon:streamGenerateContent',
+    '{"contents":[]}',
+    'gemini-4-argon',
+  ],
+])(
+  'routing OC1 is asked for the opencode-go model of a request with its key in %s before the vault is read',
+  async (header, path, body, modelId) => {
+    const go = supportedProviders.find(
+      (entry) => entry.service === 'opencode-go',
+    ) as ProviderEntry
+    await withProviderHarness(
+      [row('apikey:opencode-go', { providerIds: ['opencode-go'] })],
+      'opencode1',
+      go,
+      async (h) => {
+        const sent: Request[] = []
+        const serve = providerFetch({
+          provider: 'opencode-go',
+          entry: go,
+          consumer: h.consumer,
+          envNames: async () => [],
+          env: () => ({}),
+          transport: async (input, init) => {
+            sent.push(new Request(input, init))
+            return new Response('{"ok":true}')
+          },
+        })
+        const readsWhenAsked: number[] = []
+        const { calls } = routing(async () => {
+          readsWhenAsked.push(h.reads.length)
+          return { account_id: 'account-apikey:opencode-go' }
+        })
+        await serve(`https://opencode.ai${path}`, {
+          method: 'POST',
+          headers: {
+            [header]: placeholderFor('opencode-go'),
+            'session-id': 'host-session',
+          },
+          body,
+        })
+        expect(calls[0]?.request).toMatchObject({
+          provider: 'opencode-go',
+          modelId,
+        })
+        expect(readsWhenAsked).toEqual([0])
+        expect(sent.map((request) => request.headers.get(header))).toEqual([
+          'secret-apikey:opencode-go-1',
+        ])
+      },
+    )
+  },
+)
+
 test('routing OC1 uses stamped session and routing key, strips private header, fails closed without session', async () => {
   const { sent, serve, init } = await world()
   const { calls, reports } = routing(async () => ({ account_id: 'account-b' }))

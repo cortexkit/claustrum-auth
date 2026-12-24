@@ -102,11 +102,13 @@ export function createFetch(options: FetchOptions): CoreFetch {
     const headers = new Headers(
       init?.headers ?? (input instanceof Request ? input.headers : undefined),
     )
-    if (
-      checkPlacement(url, headers, options.placeholder, options.entry) ===
-      'foreign'
+    const placed = checkPlacement(
+      url,
+      headers,
+      options.placeholder,
+      options.entry,
     )
-      return options.fetch(input, init)
+    if (placed === 'foreign') return options.fetch(input, init)
     if (await options.effectiveCredential?.())
       throw new ClaustrumAuthError('credential-shadowed')
     const request = new Request(input, init)
@@ -312,7 +314,13 @@ export function createFetch(options: FetchOptions): CoreFetch {
             if (routed && receipt.credentialId !== routed.credentialId)
               throw new ClaustrumAuthError('routing-no-answer')
             secrets.push(receipt.accessToken)
-            const draft = placeReceipt(target, headers, options.entry, receipt)
+            const draft = placeReceipt(
+              target,
+              headers,
+              options.entry,
+              receipt,
+              placed,
+            )
             const dispatchHeaders = new Headers(draft.headers)
             if (!bytes) {
               dispatchHeaders.delete('content-length')
@@ -369,7 +377,7 @@ export function createFetch(options: FetchOptions): CoreFetch {
           })
           signal.throwIfAborted()
           // Anthropic's dedicated key header must not travel on a redirect.
-          if (options.entry.placement === 'x-api-key') break
+          if (placed === 'x-api-key') break
           const location = response.headers.get('location')
           if (![301, 302, 303, 307, 308].includes(response.status) || !location)
             break
@@ -388,7 +396,7 @@ export function createFetch(options: FetchOptions): CoreFetch {
           // A redirect to another API of the same origin is returned to the
           // host, never followed with the key.
           try {
-            checkApi(next, options.entry)
+            checkApi(next, options.entry, placed)
           } catch {
             break
           }

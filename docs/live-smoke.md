@@ -23,9 +23,10 @@ reasoning does not consume the entire answer budget. Meta always gets that
 budget, as do Cerebras and Go on Pi: the 2026-10-29 operator captures
 (`pi/child-5.stdout:16`, `pi/child-12.stdout:16`) returned only thinking at
 16 tokens despite advertising no reasoning. It excludes non-text and
-explicitly non-tool-capable models, prefers an advertised reasoning-off variant
-or a non-reasoning model, and otherwise selects the lowest advertised effort.
-Within those groups it chooses the lowest catalog input-plus-output price.
+explicitly non-tool-capable models, for OpenCode Go, OpenCode Zen and Fireworks
+also models on the Anthropic and Google APIs (check those by hand, below),
+prefers an advertised reasoning-off variant or a non-reasoning model, and
+otherwise selects the lowest advertised effort. Within those groups it chooses the lowest catalog input-plus-output price.
 Pi's Zen smoke prefers `gpt-5.4-mini` when offered, rather than the legacy
 `gpt-5` entry that returned “Model access is disabled” in the 2026-10-29
 operator capture (`pi/child-13.stdout:13`).
@@ -277,9 +278,8 @@ Steps, per provider:
    normal answer arrives. The owned form offers only the models of the one
    bearer api the plugin registers and hides the rest; the count is in
    `/claustrum`'s provider line. fireworks hides its `anthropic-messages`
-   models; opencode-go offers its `openai-completions` models (pick one, for
-   example `glm-5.3`); opencode-zen offers its `openai-responses` models (for
-   example `gpt-5.4-mini`).
+   models. opencode-go and opencode-zen offer the models of all four chat apis
+   and hide none.
 4. Run `/claustrum` again. **Pass:** the provider line says owned with one
    vault account.
 5. Run `/claustrum release <provider>`. **Pass:** the provider has no Pi login.
@@ -301,18 +301,16 @@ Run these on top of the host's steps above:
   (the open socket is reused, with a fresh vault read). If the host logs
   "session websocket connect failed; using http", record it: the session
   then runs over HTTP, which is also served.
-- **opencode-go**: send one prompt to a bearer model (OpenCode:
-  `glm-5.3` or another OpenAI-shaped model; Pi: a model the owned form
-  offers) and **pass** when it answers. On OpenCode 1, then pick an
-  Anthropic-shaped model (for example `claude-haiku-5-5`) and **pass** when
-  the request is refused locally with "this model's driver sends its key for
-  opencode-go outside the Authorization header" before anything is sent. On
-  OpenCode 2 the same model is served; pick a Google-shaped one (for example
-  `gemini-4-argon`) and **pass** when it is refused locally with "this model's
-  driver sends its key for opencode-go in x-goog-api-key".
-- **opencode-zen**: OpenCode 1 and Pi only, as opencode-go, with an
-  OpenAI-shaped model for the served turn. On OpenCode 2, **pass** when the
-  row is listed as `not-on-this-host`.
+- **opencode-go**: send one prompt per protocol and **pass** when each answers:
+  `glm-5.3` (Chat Completions), `gpt-6-luna` (Responses), `claude-haiku-5-5`
+  (Messages) and `gemini-4-argon` (Google; the Interactions API on OpenCode 2,
+  generateContent on OpenCode 1 and Pi). Ask the Google model to read a file, so
+  a second request has to carry its thought signature back. This is the first
+  check with a real vault key that the service accepts it in `x-api-key` and
+  `x-goog-api-key`.
+- **opencode-zen**: OpenCode 1 and Pi only, as opencode-go, for example with
+  `glm-5.3`, `gpt-5.4-mini`, `claude-haiku-5-5` and `gemini-3.8-flash`. On
+  OpenCode 2, **pass** when the row is listed as `not-on-this-host`.
 - **cline-pass** (batch 1, served by credential id): **pass** when
   `/claustrum refusals` does not list `apikey:cline-pass` and a cline-pass
   turn answers, with the vault row still carrying no provider id.

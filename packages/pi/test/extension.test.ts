@@ -9,6 +9,7 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from '@earendil-works/pi-coding-agent'
+import { supportedProviders } from '../../core/src/providers.ts'
 import { setTestEnv } from '../../core/test/env.ts'
 import { harness, row } from '../../core/test/fakes.ts'
 import { fakeFirstRosterClock } from '../../core/test/first-roster-fixture.ts'
@@ -19,7 +20,7 @@ import { createTestCore } from '../../core/test-entry.ts'
 import { createPiExtension, placeholderKey } from '../src/extension.ts'
 import { FlagStore } from '../src/flags.ts'
 import extension from '../src/index.ts'
-import { bearerApi, ownedModels } from '../src/models.ts'
+import { bearerApi, ownedModels, servedApis } from '../src/models.ts'
 import { agentDir, scratch, until } from './harness.ts'
 import { waitForPlaceholder } from './scenario.ts'
 
@@ -46,6 +47,32 @@ test('the served api is the bearer api most models use, completions on a tie, no
   expect(bearerApi([model('a', 'anthropic-messages')])).toBeUndefined()
 })
 
+test('only a service with several key headers serves several apis, its most used one first', () => {
+  const models = [
+    model('a', 'typesafe-system-one'),
+    model('b', 'typesafe-system-one'),
+    model('c', 'typesafe-system-one'),
+    model('d', 'anthropic-messages'),
+    model('e', 'openai-responses'),
+    model('f', 'openai-responses'),
+    model('g', 'google-generative-ai'),
+  ]
+  const entry = (service: string) =>
+    supportedProviders.find((item) => item.service === service)
+  for (const service of ['opencode-go', 'opencode-zen'])
+    expect(servedApis(entry(service), models)).toEqual([
+      'openai-responses',
+      'anthropic-messages',
+      'google-generative-ai',
+    ])
+  expect(servedApis(entry('fireworks'), models)).toEqual(['openai-responses'])
+  expect(servedApis(undefined, models)).toEqual(['openai-responses'])
+  expect(servedApis(entry('anthropic-platform'), models)).toEqual([
+    'anthropic-messages',
+  ])
+  expect(servedApis(entry('opencode-go'), [])).toEqual([])
+})
+
 test('the owned form keeps only models of the served api, without their provider', () => {
   const owned = ownedModels(
     [
@@ -53,7 +80,7 @@ test('the owned form keeps only models of the served api, without their provider
       model('b', 'anthropic-messages'),
       model('c', 'openai-completions'),
     ],
-    'openai-completions',
+    ['openai-completions'],
   )
   expect(owned.map((entry) => entry.id)).toEqual(['a', 'c'])
   expect(owned.every((entry) => !('provider' in entry))).toBe(true)

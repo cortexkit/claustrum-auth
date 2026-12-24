@@ -32,6 +32,34 @@ const openAIUsage = {
   promptIncludesCache: true,
   reasoningIncludedInOutput: true,
 } satisfies BillingSemantics
+// https://platform.claude.com/docs/en/api/messages/create
+const anthropicUsage = {
+  input: ['usage.input_tokens'],
+  output: ['usage.output_tokens'],
+  cacheRead: ['usage.cache_read_input_tokens'],
+  cacheWrite: ['usage.cache_creation_input_tokens'],
+  promptIncludesCache: false,
+} satisfies BillingSemantics
+// https://ai.google.dev/api/generate-content#UsageMetadata
+const googleUsage = {
+  input: ['usageMetadata.promptTokenCount'],
+  output: ['usageMetadata.candidatesTokenCount'],
+  cacheRead: ['usageMetadata.cachedContentTokenCount'],
+  reasoning: ['usageMetadata.thoughtsTokenCount'],
+  promptIncludesCache: true,
+  reasoningIncludedInOutput: false,
+} satisfies BillingSemantics
+// https://ai.google.dev/api/interactions-api
+const interactionsUsage = {
+  input: ['usage.total_input_tokens'],
+  output: ['usage.total_output_tokens'],
+  cacheRead: ['usage.total_cached_tokens'],
+  reasoning: ['usage.total_thought_tokens'],
+  promptIncludesCache: true,
+  reasoningIncludedInOutput: false,
+} satisfies BillingSemantics
+/** Reply protocols whose usage fields differ from OpenAI's. */
+export type ReplyShape = 'messages' | 'generateContent' | 'interactions'
 export interface ProviderEntry {
   service: string
   // The fleet's provider ids for this service: the vocabulary vault rows carry
@@ -55,15 +83,24 @@ export interface ProviderEntry {
   accountPath?: readonly string[]
   chargeBasis?: 'subscription_included' | 'metered_api'
   billing?: BillingSemantics
+  // For a service that answers in several protocols: how to read a reply that
+  // is not OpenAI-shaped. `billing` covers the rest.
+  replyBilling?: Readonly<Record<ReplyShape, BillingSemantics>>
   // OpenCode only: the models.dev driver packages (a model's own
   // `provider.npm`, else the provider's `npm`) whose models are refused,
-  // because that host's driver sends the key in another header than
-  // `placement`. Requests are still judged by their headers alone; this
-  // records the outcome for `providers.json`, and the real-host tests check
-  // it against the drivers. Absent for a host: none is refused.
+  // because that host's driver sends the key in a header `placement` or
+  // `placements` does not allow. Requests are still judged by their headers
+  // alone; this records the outcome for `providers.json`, and the real-host
+  // tests check it against the drivers. Absent for a host: none is refused.
   refusedPackages?: Partial<Record<Exclude<Host, 'pi'>, readonly string[]>>
   // The outbound key header. `bearer` (the default) is `Authorization: Bearer`.
   placement?: Placement
+  // Instead of `placement`, for a service that takes the key in several
+  // headers: a request keeps the one its driver chose for the placeholder.
+  placements?: readonly Placement[]
+  // A key in `x-goog-api-key` goes only to Gemini's generateContent API, and
+  // with this also to Google's Interactions API.
+  googleInteractions?: true
   // Set for a provider no host catalog carries under this id: the plugin adds
   // it to each host itself, named `mirror.name`, with the models of the
   // host's own provider `mirror.provider` (minus ids starting with one of
@@ -85,7 +122,23 @@ export interface HostFacts {
   integrations?: Readonly<Record<string, string>>
 }
 
-// Enable a service only after each supported host proves bearer placement,
+// OpenCode Go and Zen: each model picks its own protocol and driver, and so
+// the key header and the usage fields of the reply. OpenCode documents every
+// protocol (https://opencode.ai/v2/docs/console/api/inference/).
+const opencodeService = {
+  billing: { ...openAIUsage, opencodeTokens: true },
+  replyBilling: {
+    messages: anthropicUsage,
+    generateContent: googleUsage,
+    interactions: interactionsUsage,
+  },
+  placements: ['bearer', 'x-api-key', 'x-goog-api-key'],
+  googleInteractions: true,
+  class: 'A',
+  origins: ['https://opencode.ai'],
+} satisfies Partial<ProviderEntry>
+
+// Enable a service only after each supported host proves key placement,
 // origin and redirect refusal, and error redaction, then sends a real request
 // with an enrolled vault credential (design section 14.4, steps 1-6).
 //
@@ -97,7 +150,8 @@ export interface HostFacts {
 // Origins are the API hosts the provider's own documentation names. A path is
 // never part of an origin, so `https://api.deepseek.com` also covers requests
 // to `/v1/chat/completions`. Most entries use `Authorization: Bearer`; the
-// Google and Anthropic API-key entries name their own headers in `placement`.
+// Google and Anthropic API-key entries name their own headers in `placement`,
+// and the two OpenCode services take any of the three (`placements`).
 //
 // Sources per entry are recorded in `docs/providers.md`, with the exact page
 // each one was taken from.
@@ -319,41 +373,28 @@ export const supportedProviders: readonly ProviderEntry[] = [
     handshakeOrigins: ['wss://api.x.ai'],
   },
   {
-    // Each model picks its own driver. Only models whose driver sends the key
-    // as `Authorization: Bearer` are served; the others are refused per
-    // request (docs/providers.md, "OpenCode Go"). OpenCode 2 hands the vault
-    // login's OAuth-typed credential to its Anthropic driver as a bearer
-    // token, so there only the Google driver is refused.
+    // docs/providers.md, "OpenCode Go and OpenCode Zen". No `chargeBasis`: one
+    // key spans plan allowance and optional PayGo Extra Usage
+    // (https://opencode.ai/docs/go/).
+    ...opencodeService,
     service: 'opencode-go',
-    // One key spans plan allowance and optional PayGo Extra Usage: https://opencode.ai/docs/go/
-    billing: { ...openAIUsage, opencodeTokens: true },
     ids: ['opencode-go'],
     hosts: {
       opencode1: 'opencode-go',
       opencode2: 'opencode-go',
       pi: 'opencode-go',
     },
-    refusedPackages: {
-      opencode1: ['@ai-sdk/anthropic', '@ai-sdk/google'],
-      opencode2: ['@ai-sdk/google'],
-    },
-    class: 'A',
-    origins: ['https://opencode.ai'],
   },
   {
     // OpenCode Zen, provider id `opencode`. Not on OpenCode 2, where the
     // built-in Console plugin reads the stored `opencode` credential outside
-    // the request hooks (design section 5.2, class D). Per-model drivers as
-    // opencode-go.
+    // the request hooks (design section 5.2, class D).
+    ...opencodeService,
     service: 'opencode-zen',
     // Prepaid token-priced key: https://opencode.ai/docs/zen/
     chargeBasis: 'metered_api',
-    billing: { ...openAIUsage, opencodeTokens: true },
     ids: ['opencode'],
     hosts: { opencode1: 'opencode', pi: 'opencode' },
-    refusedPackages: { opencode1: ['@ai-sdk/anthropic', '@ai-sdk/google'] },
-    class: 'A',
-    origins: ['https://opencode.ai'],
   },
   {
     // Google's Gemini API with an AI Studio key (vault row `apikey:google`).
@@ -363,15 +404,7 @@ export const supportedProviders: readonly ProviderEntry[] = [
     service: 'google-platform',
     // Pay-as-you-go API key: https://ai.google.dev/gemini-api/docs/billing
     chargeBasis: 'metered_api',
-    // usageMetadata: https://ai.google.dev/api/generate-content#UsageMetadata
-    billing: {
-      input: ['usageMetadata.promptTokenCount'],
-      output: ['usageMetadata.candidatesTokenCount'],
-      cacheRead: ['usageMetadata.cachedContentTokenCount'],
-      reasoning: ['usageMetadata.thoughtsTokenCount'],
-      promptIncludesCache: true,
-      reasoningIncludedInOutput: false,
-    },
+    billing: googleUsage,
     ids: ['google'],
     hosts: {
       opencode1: 'google-platform',
@@ -426,13 +459,7 @@ export const supportedProviders: readonly ProviderEntry[] = [
     origins: ['https://api.anthropic.com'],
     placement: 'x-api-key',
     chargeBasis: 'metered_api',
-    billing: {
-      input: ['usage.input_tokens'],
-      output: ['usage.output_tokens'],
-      cacheRead: ['usage.cache_read_input_tokens'],
-      cacheWrite: ['usage.cache_creation_input_tokens'],
-      promptIncludesCache: false,
-    },
+    billing: anthropicUsage,
     mirror: {
       provider: 'anthropic',
       name: 'Anthropic Platform',

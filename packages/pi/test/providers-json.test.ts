@@ -109,12 +109,8 @@ test('refused driver packages are published per OpenCode host', () => {
           : []
       }),
     )
-  const both = ['@ai-sdk/anthropic', '@ai-sdk/google']
-  expect(refused('opencode1')).toEqual({
-    'opencode-go': both,
-    'opencode-zen': both,
-  })
-  expect(refused('opencode2')).toEqual({ 'opencode-go': ['@ai-sdk/google'] })
+  expect(refused('opencode1')).toEqual({})
+  expect(refused('opencode2')).toEqual({})
 })
 
 test("each Pi provider is published with the api the pinned Pi's catalog gives it", () => {
@@ -143,10 +139,39 @@ test("each Pi provider is published with the api the pinned Pi's catalog gives i
   })
 })
 
-test('a provider Pi has no bearer models for stops the build', () => {
+test('a provider served on several Pi apis publishes them all, with `api` still the most used one', () => {
+  const several = file.providers.flatMap((entry) => {
+    const models = entry.hosts.pi?.models
+    return models?.apis ? [[entry.service, models.api, models.apis]] : []
+  })
+  expect(several).toEqual([
+    [
+      'opencode-go',
+      'openai-completions',
+      [
+        'openai-completions',
+        'anthropic-messages',
+        'openai-responses',
+        'google-generative-ai',
+      ],
+    ],
+    [
+      'opencode-zen',
+      'openai-responses',
+      [
+        'openai-responses',
+        'openai-completions',
+        'anthropic-messages',
+        'google-generative-ai',
+      ],
+    ],
+  ])
+})
+
+test('a provider Pi has no served models for stops the build', () => {
   expect(() =>
     publishedProviders('1.2.3', supportedProviders, () => []),
-  ).toThrow('no bearer models')
+  ).toThrow('no models the plugin serves')
 })
 
 test('mirrored providers name the host provider they copy on every host', () => {

@@ -74,10 +74,10 @@ import {
   usage,
 } from './messages.js'
 import {
-  bearerApi,
   mirroredModels,
   ownedModels,
   type ServedApi,
+  servedApis,
 } from './models.js'
 import { refusalResponse, streamWithRefusals } from './refusal-stream.js'
 
@@ -104,7 +104,8 @@ type Authority = 'host' | 'vault' | 'local' | 'unreadable'
 interface Served {
   provider: string
   entry: ProviderEntry
-  api: ServedApi
+  // Every api served while the vault owns the provider, the main one first.
+  apis: readonly [ServedApi, ...ServedApi[]]
   placeholder: string
   slot: PiSlot
   consumer: ClaustrumConsumer
@@ -114,7 +115,8 @@ interface Served {
   registeredModels?: string
   // The provider's models as Pi composed them while it was not owned.
   models: Model<Api>[]
-  // Cloudflare only: the provider as Pi composed it while it was not owned.
+  // The provider as Pi composed it while it was not owned, for one that needs
+  // a whole provider registered (`#ownedProvider`).
   composed?: Provider
   marks: Map<string, number>
   lastEnter?: 'entered' | 'failed' | 'incomplete'
@@ -338,7 +340,7 @@ class PiRuntime {
         this.#ctx.modelRegistry.getAll(),
       ).filter((model) => model.provider === served.provider)
       if (composed.length || !served.entry.mirror) served.models = composed
-      if (served.provider === cloudflareProvider)
+      if (served.provider === cloudflareProvider || served.apis.length > 1)
         served.composed = this.#ctx.modelRegistry.getProvider(served.provider)
     }
     // Pi merges a re-registration over the previous one and keeps any field it
@@ -350,18 +352,19 @@ class PiRuntime {
         this.#pi.unregisterProvider(served.provider),
       )
     const mirror = served.entry.mirror
+    const composed = form === 'owned' ? served.composed : undefined
+    const [api] = served.apis
     const models =
       mirror || form === 'owned'
-        ? ownedModels(served.models, served.api)
+        ? ownedModels(served.models, composed ? served.apis : [api])
         : undefined
-    const composed = form === 'owned' ? served.composed : undefined
     startupSync('pi-register', () => {
       if (composed) {
-        this.#pi.registerProvider(this.#ownedCloudflare(served, composed))
+        this.#pi.registerProvider(this.#ownedProvider(served, composed))
         return
       }
       this.#pi.registerProvider(served.provider, {
-        api: served.api,
+        api,
         streamSimple: (model, context, options) =>
           this.stream(served, model, context, options),
         // Pi has no catalog entry for a mirrored provider, so even its
@@ -383,15 +386,19 @@ class PiRuntime {
     served.registeredModels = modelSet
   }
 
-  // Pi's Cloudflare login counts as signed in only with an account id, and an
-  // extension's provider settings can't change that. The owned form therefore
-  // registers a whole provider: its login accepts the placeholder alone and
-  // hands any other key to Pi's own. The base URL then keeps Pi's
-  // `{CLOUDFLARE_ACCOUNT_ID}` in the account's place until the plugin's fetch
-  // writes the served account id there.
-  #ownedCloudflare(served: Served, composed: Provider): Provider {
+  // An extension's provider settings name one api and can't change when Pi
+  // counts a login as signed in. Two kinds of provider need more, so their
+  // owned form registers a whole provider: a service with models on several
+  // apis, and Cloudflare, whose Pi login needs an account id. The login accepts
+  // the placeholder alone and hands any other key to Pi's own. Cloudflare's
+  // base URL then keeps Pi's `{CLOUDFLARE_ACCOUNT_ID}` in the account's place
+  // until the plugin's fetch writes the served account id there.
+  #ownedProvider(served: Served, composed: Provider): Provider {
     const login = composed.auth.apiKey
-    const models = served.models.filter((model) => model.api === served.api)
+    const { apis } = served
+    const offered = <T extends { api: Api }>(models: readonly T[]) =>
+      models.filter((model) => apis.some((api) => api === model.api))
+    const models = offered(served.models)
     const stream: Provider['streamSimple'] = (model, context, options) =>
       this.stream(served, model, context, options)
     return {
@@ -412,9 +419,15 @@ class PiRuntime {
               : login?.resolve(input),
         },
       },
-      chatApis: [served.api],
+      chatApis: apis,
       getModels: () => models,
       getAllModels: () => models,
+      // Pi adds models.json models to this list again. One on another api would
+      // reach its built-in stream with the placeholder as its key.
+      filterModels: (listed, credential) =>
+        credential?.type === 'api_key' && credential.key === served.placeholder
+          ? offered(listed)
+          : listed,
       stream: (model, context, options) =>
         stream(model, context, options as SimpleStreamOptions),
       streamSimple: stream,
@@ -712,7 +725,7 @@ class PiRuntime {
       const models = ctx.modelRegistry
         .getAll()
         .filter((model) => model.provider === provider)
-      const hidden = models.filter((model) => model.api !== served.api).length
+      const hidden = models.length - ownedModels(models, served.apis).length
       consented = await ctx.ui.confirm(
         consentTitle(provider),
         consentText(provider, hidden),
@@ -785,7 +798,8 @@ class PiRuntime {
           if (!served) return 'unavailable'
           const hidden =
             served.state.status === 'owned'
-              ? served.models.filter((model) => model.api !== served.api).length
+              ? served.models.length -
+                ownedModels(served.models, served.apis).length
               : 0
           const count = this.routable(served)
             ? served.consumer.routingRows().length
@@ -839,22 +853,24 @@ async function startRuntime(
     models.push(model)
     byProvider.set(model.provider, models)
   }
-  const apis = new Map<string, ServedApi>()
+  const table = options.table ?? supportedProviders
+  const apis = new Map<string, readonly ServedApi[]>()
   for (const [provider, models] of byProvider) {
-    const api = bearerApi(models)
-    if (api) apis.set(provider, api)
+    const entry = table.find((entry) => entry.hosts.pi === provider)
+    const served = servedApis(entry, models)
+    if (served.length) apis.set(provider, served)
   }
   // Mirror Pi's built-in catalog, not the live registry: an extension such
   // as antigravity-auth can replace the live model list of the provider.
   const mirrored = new Map<string, Model<Api>[]>()
-  for (const entry of options.table ?? supportedProviders) {
+  for (const entry of table) {
     const provider = entry.hosts.pi
     const mirror = entry.mirror
     if (!provider || !mirror) continue
     const models = mirroredModels(entry, getModels(mirror.provider))
     if (!models.length) continue
     mirrored.set(provider, models)
-    apis.set(provider, mirror.piApi)
+    apis.set(provider, [mirror.piApi])
   }
   const core = startupSync('pi-state', () =>
     options.createCore({
@@ -887,12 +903,12 @@ async function startRuntime(
   for (const entry of core.entries) {
     const provider = entry.hosts.pi as string
     const consumer = core.consumers.get(provider)
-    const api = apis.get(provider)
+    const [api, ...more] = apis.get(provider) ?? []
     if (!consumer || !api) continue
     runtime.add({
       provider,
       entry,
-      api,
+      apis: [api, ...more],
       placeholder: placeholderKey(provider),
       slot: openPiSlot({
         authPath,

@@ -580,3 +580,139 @@ test('anthropic-platform rejects duplicate, misplaced, and query keys and checks
   ])
     expect(() => place(url, anthropicKey)).toThrow('origin-refused')
 })
+
+const keyHeaders = {
+  bearer: ['authorization', '/inference/go/openai/v1/chat/completions'],
+  'x-api-key': ['x-api-key', '/inference/go/anthropic/v1/messages'],
+  'x-goog-api-key': [
+    'x-goog-api-key',
+    '/inference/go/google/v1beta/models/m:streamGenerateContent',
+  ],
+} as const
+const keyValue = (kind: keyof typeof keyHeaders, value: string) =>
+  kind === 'bearer' ? `Bearer ${value}` : value
+const services = supportedProviders.filter((entry) => entry.placements)
+
+test.each(
+  services.flatMap((entry) =>
+    (Object.keys(keyHeaders) as (keyof typeof keyHeaders)[]).map(
+      (kind) => [entry.service, kind, entry] as const,
+    ),
+  ),
+)(
+  '%s sends the key in %s, where the driver put the placeholder, and never on a redirect to another origin',
+  async (_service, kind, entry) => {
+    const [header, path] = keyHeaders[kind]
+    const url = `https://opencode.ai${path}`
+    const id = `apikey:${entry.service}`
+    await withProviderHarness(
+      [row(id, { providerIds: entry.ids })],
+      'pi',
+      entry,
+      async (h) => {
+        const sent: Request[] = []
+        const locations = [
+          // Another origin, and one that only looks like OpenCode's.
+          'https://opencode.ai.example/',
+          'http://opencode.ai/',
+        ]
+        const options = { entry, placeholder, consumer: h.consumer }
+        const secret = h.secretOf(id)
+        // Headers of the person's own config that name another credential.
+        const others = Object.values(keyHeaders)
+          .filter(([name]) => name !== header)
+          .map(([name]) => [name, 'not-the-key'])
+        const headers = {
+          ...Object.fromEntries(others),
+          [header]: keyValue(kind, placeholder),
+        }
+        for (const location of locations) {
+          const response = await createFetch({
+            ...options,
+            host: 'pi',
+            fetch: async (request) => {
+              sent.push(request as Request)
+              return new Response(null, { status: 307, headers: { location } })
+            },
+          })(url, { method: 'POST', headers, body: '{}' })
+          expect(response.status).toBe(307)
+        }
+        const placed = await servingCallbacks(options).request(
+          new URL(url),
+          new Headers(headers),
+        )
+        expect(placed?.placed).toBe(kind)
+        expect(sent.map((request) => request.url)).toEqual([url, url])
+        for (const out of [...sent.map((r) => r.headers), placed?.headers])
+          expect(
+            [...(out ?? [])].filter(([name]) =>
+              Object.values(keyHeaders).some(([key]) => key === name),
+            ),
+          ).toEqual([[header, keyValue(kind, secret)]])
+      },
+    )
+  },
+)
+
+test('a service with several key headers refuses two carriers, a misplaced one, a key query, other origins and other Google APIs before the vault is read', () => {
+  const [go] = services
+  if (!go) throw new Error('missing opencode-go')
+  const place = (path: string, headers: HeadersInit) =>
+    checkPlacement(
+      new URL(path, 'https://opencode.ai'),
+      new Headers(headers),
+      placeholder,
+      go,
+    )
+  const [, chat] = keyHeaders.bearer
+  const [, claude] = keyHeaders['x-api-key']
+  const [, gemini] = keyHeaders['x-goog-api-key']
+  for (const headers of [
+    { ...bearer, 'x-api-key': placeholder },
+    { ...bearer, 'x-goog-api-key': placeholder },
+    { 'x-api-key': placeholder, 'x-goog-api-key': placeholder },
+    { 'x-api-key': placeholder, 'x-second': placeholder },
+    { 'api-key': placeholder },
+    { authorization: placeholder },
+    { 'x-api-key': `Bearer ${placeholder}` },
+  ] as HeadersInit[])
+    for (const path of [chat, claude, gemini])
+      expect(() => place(path, headers)).toThrow('placement-refused')
+  for (const header of ['x-api-key', 'x-goog-api-key'])
+    expect(() =>
+      place(`${gemini}?key=other`, { [header]: placeholder }),
+    ).toThrow('placement-refused')
+  for (const [header] of Object.values(keyHeaders))
+    for (const origin of [
+      'http://opencode.ai',
+      'https://opencode.ai:8443',
+      'https://api.opencode.ai',
+    ])
+      expect(() =>
+        place(`${origin}${gemini}`, {
+          [header]:
+            header === 'authorization' ? `Bearer ${placeholder}` : placeholder,
+        }),
+      ).toThrow('origin-refused')
+  const google = { 'x-goog-api-key': placeholder }
+  expect(place('/inference/go/google/v1beta/interactions', google)).toBe(
+    'x-goog-api-key',
+  )
+  for (const path of [
+    '/inference/go/google/v1beta/interactions/some-id',
+    '/inference/go/google/v1beta/models/m:countTokens',
+    chat,
+  ])
+    expect(() => place(path, google)).toThrow('api-refused')
+  // google-platform itself stays on generateContent.
+  expect(() =>
+    checkPlacement(
+      new URL('https://generativelanguage.googleapis.com/v1beta/interactions'),
+      new Headers(google),
+      placeholder,
+      supportedProviders.find(
+        (entry) => entry.service === 'google-platform',
+      ) as ProviderEntry,
+    ),
+  ).toThrow('api-refused')
+})
