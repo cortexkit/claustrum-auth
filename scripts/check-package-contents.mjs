@@ -12,7 +12,7 @@ export function assertPackageContents(files, label) {
   const forbidden = names.filter(
     (name) =>
       /(?:test-entry|\.test\.|\.spec\.|(?:^|\/)tests?(?:\/|$))/u.test(name) ||
-      !/^(?:dist\/[^/]+\.(?:js|d\.ts)|package\.json|README(?:\.md)?|LICENSE(?:\.md)?)$/u.test(
+      !/^(?:dist\/[^/]+\.(?:js|d\.ts)|dist\/providers\.json|package\.json|README(?:\.md)?|LICENSE(?:\.md)?)$/u.test(
         name,
       ),
   )
@@ -71,8 +71,18 @@ export async function checkCoreIsolation(root = process.cwd()) {
   console.log('Production core build contains no fixture providers.')
 }
 
+// Another program reads this file from whichever package is installed, so both
+// must ship it with the same bytes.
+function assertSameProviders(root) {
+  const read = (name) =>
+    readFileSync(path.join(root, 'packages', name, 'dist', 'providers.json'))
+  if (!read('opencode').equals(read('pi')))
+    throw new Error('dist/providers.json differs between the packages')
+}
+
 export async function checkPackageContents(root = process.cwd()) {
   await checkCoreIsolation(root)
+  assertSameProviders(root)
   for (const name of ['opencode', 'pi']) {
     const cwd = path.join(root, 'packages', name)
     const output = execFileSync(
@@ -87,6 +97,8 @@ export async function checkPackageContents(root = process.cwd()) {
     const [pack] = packedRecords(JSON.parse(output))
     if (!pack) throw new Error(`npm pack returned no package for ${name}`)
     assertPackageContents(pack.files, name)
+    if (!pack.files.some((file) => file.path === 'dist/providers.json'))
+      throw new Error(`${name}: missing dist/providers.json`)
     const pkg = JSON.parse(readFileSync(path.join(cwd, 'package.json'), 'utf8'))
     assertPackageEntries(pkg, pack.files)
     for (const file of pack.files.filter((file) => file.path.endsWith('.js')))

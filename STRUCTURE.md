@@ -36,6 +36,7 @@ Each package keeps its tests in its own `test/`. `bunfig.toml` preloads `test/pr
 ## `packages/pi/src`
 
 - `extension.ts`: registration, consent, slot changes, serving and `/claustrum`. `models.ts`: which models an owned registration keeps. `flags.ts`: persisted consent and release flags. `messages.ts`: fixed texts. `index.ts`: the published entry.
+- `../providers-json.ts` (build only): writes `dist/providers.json` for both packages from the provider table and Pi's catalog.
 
 ## Where to add new code
 

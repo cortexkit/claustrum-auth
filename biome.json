@@ -16,6 +16,7 @@
       "packages/*/src/**",
       "packages/*/test/**",
       "packages/*/test-entry.ts",
+      "packages/pi/providers-json.ts",
       "packages/*/*.json",
       "scripts/**",
       "test/**",

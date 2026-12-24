@@ -300,10 +300,13 @@ Run these on top of the host's steps above:
   then runs over HTTP, which is also served.
 - **opencode-go**: send one prompt to a bearer model (OpenCode:
   `glm-5.3` or another OpenAI-shaped model; Pi: a model the owned form
-  offers) and **pass** when it answers. On OpenCode 1 and 2, then pick an
+  offers) and **pass** when it answers. On OpenCode 1, then pick an
   Anthropic-shaped model (for example `claude-haiku-5-5`) and **pass** when
-  the request is refused locally with "this model's driver sends its key in
-  `x-api-key`" before anything is sent.
+  the request is refused locally with "this model's driver sends its key for
+  opencode-go outside the Authorization header" before anything is sent. On
+  OpenCode 2 the same model is served; pick a Google-shaped one (for example
+  `gemini-4-argon`) and **pass** when it is refused locally with "this model's
+  driver sends its key for opencode-go in x-goog-api-key".
 - **opencode-zen**: OpenCode 1 and Pi only, as opencode-go, with an
   OpenAI-shaped model for the served turn. On OpenCode 2, **pass** when the
   row is listed as `not-on-this-host`.

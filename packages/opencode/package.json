@@ -25,10 +25,11 @@
     "./server": {
       "types": "./dist/server.d.ts",
       "import": "./dist/server.js"
-    }
+    },
+    "./providers.json": "./dist/providers.json"
   },
   "scripts": {
-    "build": "bun ../../scripts/build-package.ts opencode && tsc -p tsconfig.build.json && bun ../../scripts/copy-entry-declarations.ts opencode index server",
+    "build": "bun ../../scripts/build-package.ts opencode && tsc -p tsconfig.build.json && bun ../../scripts/copy-entry-declarations.ts opencode index server && bun ../pi/providers-json.ts opencode",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "bun test"
   },

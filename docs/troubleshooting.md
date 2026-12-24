@@ -83,7 +83,7 @@ or proxy is not admitted just because the provider name matches.
 
 On OpenCode 2, a non-bearer model can produce:
 
-> claustrum-auth plugin: this model's driver sends its key for opencode-go in x-api-key; the claustrum-auth plugin only serves keys sent in Authorization.
+> claustrum-auth plugin: this model's driver sends its key for opencode-go in x-goog-api-key; the claustrum-auth plugin only serves keys sent in Authorization.
 
 Choose an eligible bearer model instead. If the message says the request
 carries the key in more than one header, remove the extra credential carrier;

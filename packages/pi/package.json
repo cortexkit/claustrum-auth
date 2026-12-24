@@ -18,7 +18,8 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
-    }
+    },
+    "./providers.json": "./dist/providers.json"
   },
   "pi": {
     "extensions": [
@@ -26,7 +27,7 @@
     ]
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && bun build.ts",
+    "build": "tsc -p tsconfig.build.json && bun build.ts && bun providers-json.ts pi",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "bun test"
   },

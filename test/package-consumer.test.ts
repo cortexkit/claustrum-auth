@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import path from 'node:path'
+import { publishedProviders } from '../packages/pi/providers-json.ts'
 import {
   assertDeclaredExternals,
   assertPackageContents,
@@ -144,6 +145,11 @@ for (const name of ['opencode', 'pi']) {
         readFileSync(path.join(installed, 'package.json'), 'utf8'),
       )
       assertPackageEntries(pkg, pack.files)
+      expect(pkg.exports['./providers.json']).toBe('./dist/providers.json')
+      const providers = JSON.parse(
+        readFileSync(path.join(installed, 'dist', 'providers.json'), 'utf8'),
+      )
+      expect(providers).toEqual(publishedProviders(pkg.version))
       for (const dependency of Object.keys(pkg.dependencies))
         expect(
           existsSync(

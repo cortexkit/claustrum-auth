@@ -37,7 +37,10 @@ import {
   toolResult,
 } from '../../../../core/test/platform-wire.ts'
 import { realVaultRows } from '../../../../core/test/vault-rows.ts'
-import { fixtureEntries } from '../../../../core/test-entry.ts'
+import {
+  fixtureEntries,
+  supportedProviders,
+} from '../../../../core/test-entry.ts'
 import { resolveOpencodeStateDir } from '../../../src/state-dir.ts'
 import { setupIO, setupTestBuild } from '../../setup-harness.ts'
 import { buildPlugin } from './build-plugin.ts'
@@ -1155,6 +1158,88 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
       )
     },
   )
+
+  test('models are served or refused by their models.dev driver package exactly as the table says', async () => {
+    const packages = [
+      '@ai-sdk/openai-compatible',
+      '@ai-sdk/openai',
+      '@ai-sdk/anthropic',
+      '@ai-sdk/google',
+    ]
+    // MiniMax's catalog names only this package, which the host replaces with
+    // its native MiniMax driver.
+    const cases = [
+      ['opencode-go', packages],
+      ['minimax-coding-plan', ['@ai-sdk/anthropic']],
+    ] as const
+    const modelOf = (name: string) => `driver-${name.split('/')[1]}`
+    await scenario(
+      cases.map(([id]) => ({ id: `apikey:${id}`, providerIds: [id] })),
+      async (run) => {
+        for (const [provider, names] of cases) {
+          expect((await run.login(provider)).exit).toBe(0)
+          const secret = run.vault.secret(`apikey:${provider}`)
+          run.mustNotLeak(secret)
+          const refused: string[] = []
+          for (const name of names) {
+            const before = run.wire({ kind: 'primary' }).length
+            const result = await run.cli(`turn ${provider} ${name}`, [
+              'run',
+              '--server',
+              run.serverURL,
+              '--format',
+              'json',
+              '--model',
+              `${provider}/${modelOf(name)}`,
+              'Say hello.',
+            ])
+            const sent = run.wire({ kind: 'primary' }).slice(before)
+            if (
+              result.output.includes('only serves keys sent in Authorization')
+            ) {
+              expect({ name, sent }).toEqual({ name, sent: [] })
+              refused.push(name)
+              continue
+            }
+            expect({ name, exit: result.exit }).toEqual({ name, exit: 0 })
+            expect(
+              sent.map((record) =>
+                record.headers.filter(([, value]) => value.includes(secret)),
+              ),
+            ).toEqual([[['authorization', `Bearer ${secret}`]]])
+          }
+          const entry = supportedProviders.find(
+            (item) => item.hosts.opencode2 === provider,
+          )
+          expect({ provider, refused }).toEqual({
+            provider,
+            refused: [...(entry?.refusedPackages?.opencode2 ?? [])],
+          })
+        }
+      },
+      {
+        beforeStart: async (run) => {
+          run.env.CLAUSTRUM_AUTH_E2E_REAL_ROWS = '1'
+          const config = JSON.parse(readFileSync(run.configFile, 'utf8'))
+          for (const [provider, names] of cases)
+            config.providers[provider] = {
+              settings: { baseURL: `${run.mock.url}/v1` },
+              models: Object.fromEntries(
+                names.map((name) => [
+                  modelOf(name),
+                  {
+                    name: modelOf(name),
+                    package: name,
+                    settings: { baseURL: `${run.mock.url}/v1` },
+                  },
+                ]),
+              ),
+            }
+          writeFileSync(run.configFile, JSON.stringify(config))
+        },
+      },
+    )
+  })
 
   beforeAll(async () => {
     scratch = await mkdtemp(path.join(tmpdir(), 'claustrum-auth-oc2-cli-'))

@@ -55,6 +55,13 @@ export interface ProviderEntry {
   accountPath?: readonly string[]
   chargeBasis?: 'subscription_included' | 'metered_api'
   billing?: BillingSemantics
+  // OpenCode only: the models.dev driver packages (a model's own
+  // `provider.npm`, else the provider's `npm`) whose models are refused,
+  // because that host's driver sends the key in another header than
+  // `placement`. Requests are still judged by their headers alone; this
+  // records the outcome for `providers.json`, and the real-host tests check
+  // it against the drivers. Absent for a host: none is refused.
+  refusedPackages?: Partial<Record<Exclude<Host, 'pi'>, readonly string[]>>
   // The outbound key header. `bearer` (the default) is `Authorization: Bearer`.
   placement?: Placement
   // Set for a provider no host catalog carries under this id: the plugin adds
@@ -294,9 +301,10 @@ export const supportedProviders: readonly ProviderEntry[] = [
   },
   {
     // Each model picks its own driver. Only models whose driver sends the key
-    // as `Authorization: Bearer` are served; the Anthropic- and Google-shaped
-    // models send it in `x-api-key` or `x-goog-api-key` and are refused per
-    // request (docs/providers.md, "OpenCode Go").
+    // as `Authorization: Bearer` are served; the others are refused per
+    // request (docs/providers.md, "OpenCode Go"). OpenCode 2 hands the vault
+    // login's OAuth-typed credential to its Anthropic driver as a bearer
+    // token, so there only the Google driver is refused.
     service: 'opencode-go',
     // One key spans plan allowance and optional PayGo Extra Usage: https://opencode.ai/docs/go/
     billing: { ...openAIUsage, opencodeTokens: true },
@@ -305,6 +313,10 @@ export const supportedProviders: readonly ProviderEntry[] = [
       opencode1: 'opencode-go',
       opencode2: 'opencode-go',
       pi: 'opencode-go',
+    },
+    refusedPackages: {
+      opencode1: ['@ai-sdk/anthropic', '@ai-sdk/google'],
+      opencode2: ['@ai-sdk/google'],
     },
     class: 'A',
     origins: ['https://opencode.ai'],
@@ -320,6 +332,7 @@ export const supportedProviders: readonly ProviderEntry[] = [
     billing: { ...openAIUsage, opencodeTokens: true },
     ids: ['opencode'],
     hosts: { opencode1: 'opencode', pi: 'opencode' },
+    refusedPackages: { opencode1: ['@ai-sdk/anthropic', '@ai-sdk/google'] },
     class: 'A',
     origins: ['https://opencode.ai'],
   },

@@ -126,7 +126,11 @@ export async function checkExternals(root = process.cwd()) {
     ['pi', ['index']],
   ] as const) {
     const dist = path.join(root, 'packages', name, 'dist')
-    assertNoChunks(await readdir(dist), [...entries])
+    // providers.json is data for other programs; no entry imports it.
+    const code = (await readdir(dist)).filter(
+      (file) => file !== 'providers.json',
+    )
+    assertNoChunks(code, [...entries])
     for (const entry of entries) {
       const source = await readFile(path.join(dist, `${entry}.js`), 'utf8')
       assertImportShape(source)

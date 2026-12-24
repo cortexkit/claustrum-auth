@@ -455,7 +455,7 @@ export interface Host {
   stop(): Promise<void>
   api(method: string, route: string, body?: unknown): Promise<Response>
   session(): Promise<string>
-  turn(provider: string, text?: string): Promise<TurnResult>
+  turn(provider: string, text?: string, model?: string): Promise<TurnResult>
   retrying(provider: string): Promise<{ message: string; session: string }>
   command(sessionID: string, args: string): Promise<string>
   logs(): Promise<string>
@@ -556,10 +556,10 @@ export async function startHost(
       expect(response.status).toBe(200)
       return ((await response.json()) as { id: string }).id
     },
-    async turn(provider, text = 'claustrum-e2e-turn') {
+    async turn(provider, text = 'claustrum-e2e-turn', model = 'm') {
       const session = await host.session()
       const response = await api('POST', `/session/${session}/message`, {
-        model: { providerID: provider, modelID: 'm' },
+        model: { providerID: provider, modelID: model },
         parts: [{ type: 'text', text }],
       })
       const raw = await response.text()

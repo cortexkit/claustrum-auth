@@ -78,6 +78,53 @@ refused as `unmapped`, and a row that does carry provider ids is classified
 by those ids alone. This is the only place the plugin looks at a credential
 id; everything else routes on row metadata (design section 4.2).
 
+## providers.json
+
+`dist/providers.json`, exported as `./providers.json`, is the table above as
+plain data. It is for programs that start OpenCode or Pi and decide which
+providers and models to offer there, such as Thalamus, and that cannot run the
+plugin. Both npm packages ship the same bytes. The build writes it from
+`supportedProviders` and Pi's model catalog
+(`packages/pi/providers-json.ts`); it is never edited by hand.
+
+- `schema`: `claustrum-auth-providers/v1`. Members may be added within v1, so
+  a reader must ignore the ones it doesn't know.
+- `version`: the version of the package that carries the file.
+- `providers`: one item per service.
+  - `service`: this table's name for it.
+  - `provider_ids`: the fleet ids a vault row names it by. `credential_ids`:
+    exact credential ids served when the row carries no provider id at all.
+  - `api_key_only`: whether only rows with `auth_method: apikey` are served.
+  - `origins`: the only API origins (scheme, host and port) a vault key is
+    sent to. A model whose base URL is elsewhere is refused. In models.dev that
+    URL is the model's own `provider.api`, else the provider's `api`.
+  - `hosts`: the host's own provider id (`provider`) and which of its models
+    are served (`models`). A host the service isn't served on is absent.
+
+Members of `models`:
+
+- `refused_packages` (OpenCode): models.dev driver packages whose models are
+  refused, because the host's driver sends the key in another header. A
+  model's package is its own `provider.npm`, else the provider's `npm`. The
+  list differs per host, because the same package can lead to another driver
+  or credential form there. An empty list means no model is refused for its
+  driver.
+- `api` (Pi): the one pi-ai api the plugin registers for the provider. Pi
+  offers only the provider's models of that api. The plugin picks it at run
+  time as the bearer api most of the provider's models use; the file holds the
+  answer for the pi-ai version this repository pins. A newer Pi, or a
+  `models.json` that adds models, can count differently and register the other
+  bearer api. A mirrored provider's api is fixed.
+- `mirror_of` and `skip_prefixes`: the host has no such provider of its own,
+  so the plugin adds it with the models of the host's provider `mirror_of`,
+  except ids starting with one of `skip_prefixes`. Only models on that
+  provider's native language-model driver are copied. OpenCode 2 therefore
+  leaves out models on the provider's other APIs, such as image, speech and
+  embedding models.
+
+The file describes the plugin, not the host's catalog: a listed provider still
+needs a catalog that has it and a usable model.
+
 ## Where each fact comes from
 
 Provider ids, base URLs and apis were taken from the packages this repository
@@ -321,7 +368,9 @@ key in `x-api-key` (Anthropic-shaped) or `x-goog-api-key` (Google-shaped) is
 refused per request, before the vault is read (design section 5.3): on
 OpenCode the placeholder is found in that header and the request fails with
 "this model's driver sends its key in `<header>`"; on Pi the owned
-registration does not offer the model at all.
+registration does not offer the model at all. OpenCode 2 is the exception for
+Anthropic-shaped models: there its driver sends the vault login as a bearer
+(see below), so they are served.
 
 ### On Pi
 
@@ -366,15 +415,24 @@ is from `@opencode/ai` 2.2.0 `dist/providers/`: `openai.js:31`,
 `openai-compatible.js:11` and `mistral.js:12` use `AuthOptions.bearer`;
 `anthropic.js:12` sends `x-api-key` and `google.js:17` sends
 `x-goog-api-key`. OpenCode 1's AI SDK packages of the same names send the same
-headers.
+headers for an API key, which is what the vault placeholder is stored as there.
+
+On OpenCode 2 the vault login stores its placeholder as an OAuth credential,
+and the host hands that to its Anthropic driver as `authToken` rather than
+`apiKey` (`tokenSettings` in `packages/core/src/model-resolver.ts` at v2.2.0
+and v2.6.7). The driver sends `authToken` as `Authorization: Bearer`, so the
+plugin serves these models. Its Google driver still gets an `apiKey`, and its
+models are refused. The refused packages per host are `refusedPackages` in the
+table; a test on each real host checks them against the drivers.
 
 OpenCode's own documentation accepts `Authorization: Bearer` on every
 inference route, Anthropic- and Google-shaped included
 (`https://opencode.ai/docs/go/#endpoints`, `https://opencode.ai/docs/zen/#endpoints`,
 `https://opencode.ai/v2/docs/console/api/inference/#authentication`). What
-decides is the header the host's driver writes, so the Anthropic and Google
-models are still refused: the vault key is never put in a header that a
-cross-origin redirect would carry along (design section 5.2, class C).
+decides is the header the host's driver writes, so a model whose driver
+writes `x-api-key` or `x-goog-api-key` is still refused: the vault key is never
+put in a header that a cross-origin redirect would carry along (design section
+5.2, class C).
 
 **opencode-go** on OpenCode 1 and 2, 37 models:
 
@@ -382,7 +440,7 @@ cross-origin redirect would carry along (design section 5.2, class C).
 | --- | --- | --- | --- | --- |
 | `@ai-sdk/openai-compatible` | `https://opencode.ai/inference/go/openai/v1` | 24 | yes | beam-free, cat-jam-free, deepseek-v4-pro, deepseek-v4.1-flash, glm-5.2, glm-5.3, glm-5.3-flash, hy3, hy4-preview, iceman-contributor-free, kimi-k2.7-code, kimi-k3, kimi-k3.1-pro, longcat-2.0, longcat-2.5-preview-free, mimo-v2.5, mimo-v2.5-pro, mimo-v2.6-flash, mimo-v2.6-pro, minimax-m3.1-flash, minimax-m3.1-flash-free, space-bunny, step-5-preview, step-5-preview-free |
 | `@ai-sdk/openai` | `https://opencode.ai/inference/go/openai/v1` | 5 | yes | gpt-5.6-luna, gpt-6-luna, grok-4.7, muse-spark-1.2-contributor, muse-spark-1.3-contributor |
-| `@ai-sdk/anthropic` | `https://opencode.ai/inference/go/anthropic/v1` | 6 | no: `x-api-key` | claude-haiku-5-5, minimax-m2.7, minimax-m3, qwen3.7-plus, qwen3.8-flash, qwen3.8-max |
+| `@ai-sdk/anthropic` | `https://opencode.ai/inference/go/anthropic/v1` | 6 | OpenCode 1 no: `x-api-key`; OpenCode 2 yes | claude-haiku-5-5, minimax-m2.7, minimax-m3, qwen3.7-plus, qwen3.8-flash, qwen3.8-max |
 | `@ai-sdk/google` | `https://opencode.ai/inference/go/google/v1beta` | 2 | no: `x-goog-api-key` | gemini-4-argon, gemini-4-argon-contributor |
 
 **opencode** (Zen) on OpenCode 1 only, 130 models:
@@ -573,7 +631,7 @@ select the provider either.
 | `apikey:cline-pass` | none | `llm-provider` | cline-pass on OpenCode 1 and 2, by its exact credential id; refused `not-on-this-host` on Pi |
 | `oauth:meta` | `meta` | `llm-provider,meta-native` | meta on every host, once the vault serves its expiry (above) |
 | `oauth:xai` | `xai` | `llm-provider,xai-native` | xai on every host; on OpenCode 2 over WebSocket by default, with guarded HTTP fallback |
-| `apikey:opencode-go` | `opencode-go` | `llm-provider` | opencode-go on every host, bearer models only |
+| `apikey:opencode-go` | `opencode-go` | `llm-provider` | opencode-go on every host, only models whose driver sends a bearer |
 | `apikey:opencode-zen` | `opencode` | `llm-provider` | opencode on OpenCode 1 and Pi, bearer models only; refused `not-on-this-host` on OpenCode 2 |
 | `apikey:google` | `google` | `llm-provider` | google-platform on every host (auth method `apikey`); a Google row with auth method `antigravity` stays antigravity-auth's (`not-mine`) |
 

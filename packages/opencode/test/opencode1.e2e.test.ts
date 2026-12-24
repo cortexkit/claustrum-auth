@@ -5,7 +5,7 @@ import {
   hostEnrollmentPaths,
 } from '@cortexkit/common-auth/claustrum'
 import { realVaultRows } from '../../core/test/vault-rows.ts'
-import { fixtureEntries } from '../../core/test-entry.ts'
+import { fixtureEntries, supportedProviders } from '../../core/test-entry.ts'
 import { resolveOpencodeStateDir } from '../src/state-dir.ts'
 import { fixtureClient } from './e2e/fixture-plugin.ts'
 import {
@@ -372,6 +372,95 @@ describe.skipIf(!enabled)(`OpenCode 1 real host (${process.platform})`, () => {
       expect(missing.error).toContain('served no account')
       expect(turns()).toEqual([])
       expect((await gets(p)).length).toBeGreaterThan(before)
+      await stopAll()
+    },
+    timeout,
+  )
+
+  test(
+    'models are served or refused by their models.dev driver package exactly as the table says',
+    async () => {
+      reset()
+      const packages = [
+        '@ai-sdk/openai-compatible',
+        '@ai-sdk/openai',
+        '@ai-sdk/mistral',
+        '@ai-sdk/anthropic',
+        '@ai-sdk/google',
+      ]
+      const modelOf = (name: string) => `driver-${name.split('/')[1]}`
+      const ids = ['opencode-go', 'opencode']
+      const p = await profile('drivers', mock, {
+        rows: ids.map((id) => vaultRow(id, id)),
+        served: Object.fromEntries(
+          ids.map((id) => [id, { material: `vault-key-${id}` }]),
+        ),
+      })
+      p.env.CLAUSTRUM_AUTH_E2E_REAL_ROWS = '1'
+      await p.config(
+        Object.fromEntries(
+          ids.map((id) => [
+            id,
+            {
+              options: { baseURL: `${mock.origin}/v1` },
+              models: Object.fromEntries(
+                packages.map((npm) => [
+                  modelOf(npm),
+                  {
+                    name: modelOf(npm),
+                    limit: { context: 8000, output: 1000 },
+                    provider: { npm },
+                  },
+                ]),
+              ),
+            },
+          ]),
+        ),
+      )
+      await p.setAuth(
+        Object.fromEntries(
+          ids.map((id) => [id, { type: 'api', key: placeholderOf(id) }]),
+        ),
+      )
+      // Only the request matters here, and the host does not retry a 400.
+      mock.reply = () => ({
+        kind: 'status',
+        status: 400,
+        body: '{"error":{"message":"stand-in refusal"}}',
+      })
+      const h = await host(p)
+      for (const id of ids) {
+        const refused: string[] = []
+        for (const npm of packages) {
+          mock.requests.length = 0
+          const result = await h.turn(id, undefined, modelOf(npm))
+          if (
+            result.error?.includes('only serves keys sent in Authorization')
+          ) {
+            expect({ npm, sent: turns() }).toEqual({ npm, sent: [] })
+            refused.push(npm)
+            continue
+          }
+          expect({
+            npm,
+            sent: turns().map((request) =>
+              Object.entries(request.headers).filter(([, value]) =>
+                value.includes(`vault-key-${id}`),
+              ),
+            ),
+          }).toEqual({
+            npm,
+            sent: [[['authorization', `Bearer vault-key-${id}`]]],
+          })
+        }
+        const entry = supportedProviders.find(
+          (item) => item.hosts.opencode1 === id,
+        )
+        expect({ id, refused }).toEqual({
+          id,
+          refused: [...(entry?.refusedPackages?.opencode1 ?? [])],
+        })
+      }
       await stopAll()
     },
     timeout,

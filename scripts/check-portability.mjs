@@ -49,7 +49,9 @@ export function portabilityViolations(source, filename = 'plugin.ts') {
                 parent.parent.right === parent &&
                 parent.parent.left.getText(file).endsWith('.pathname')))
           ) &&
-          value !== '/claustrum'
+          value !== '/claustrum' &&
+          // A driver's npm package name, which has a slash on every OS.
+          !/^@ai-sdk\/[a-z-]+$/u.test(value)
         ) {
           report(node, 'build paths with path.join(), not literal separators')
         }
