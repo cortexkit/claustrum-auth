@@ -26,6 +26,8 @@ export type Refusal =
   | 'routing-declined'
   // Routing knows no working key among all that the vault lists here.
   | 'routing-no-key'
+  // Routing says that the balance of every key offered is used up.
+  | 'routing-no-balance'
   | 'routing-no-answer'
 
 export class ClaustrumAuthError extends Error {

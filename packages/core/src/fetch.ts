@@ -11,6 +11,7 @@ import {
 import { hasBalanceRule } from './balance.js'
 import { type BillingAttempt, observeBillingResponse } from './billing.js'
 import { type CatalogTrust, sharedCatalogTrust } from './catalog-trust.js'
+import { certificateRefusal } from './certificates.js'
 import { waitForFirstRoster } from './first-roster.js'
 import { limitFromReply, limitRefusal } from './limits.js'
 import {
@@ -368,7 +369,11 @@ export function createFetch(options: FetchOptions): CoreFetch {
             } catch (error) {
               const failedBilling = billing ?? options.billing?.(receipt)
               failedBilling?.end(false, false)
-              throw error
+              // Every key would fail the same way, so this ends the request.
+              throw (
+                certificateRefusal(error, host === 'pi' ? 'Pi' : 'OpenCode') ??
+                error
+              )
             }
           }
           response = await options.consumer.send(route, dispatch, {

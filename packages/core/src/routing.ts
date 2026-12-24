@@ -87,14 +87,17 @@ export async function selectRoutedKey(
     { signal },
   )
   if (!answer) throw new ClaustrumAuthError('routing-no-answer')
-  if ('refused' in answer)
-    // `auth_required` means that none of the offered keys works. With a key
-    // left out, for example after a rate limit, it doesn't speak for all.
-    throw new ClaustrumAuthError(
-      answer.refused.routingCode === 'auth_required' && excluded.size === 0
-        ? 'routing-no-key'
-        : 'routing-declined',
-    )
+  if ('refused' in answer) {
+    // `auth_required` means that none of the offered keys works, and the limit
+    // window `credit` that their balance is used up. With a key left out, for
+    // example after a rate limit, neither speaks for all.
+    const { routingCode, limitWindow } = answer.refused
+    if (excluded.size === 0 && routingCode === 'auth_required')
+      throw new ClaustrumAuthError('routing-no-key')
+    if (excluded.size === 0 && limitWindow === 'credit')
+      throw new ClaustrumAuthError('routing-no-balance')
+    throw new ClaustrumAuthError('routing-declined')
+  }
   return {
     ...answer.candidate,
     requestId,

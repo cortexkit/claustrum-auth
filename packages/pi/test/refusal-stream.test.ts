@@ -32,6 +32,11 @@ import {
   uncheckedText,
   withdrawnText,
 } from '../../core/test/catalog-trust-fixture.ts'
+import {
+  certificateErrors,
+  connectionReset,
+  untrustedText,
+} from '../../core/test/certificate-fixture.ts'
 import { setTestEnv } from '../../core/test/env.ts'
 import { vaultRowFor } from '../../core/test/fakes.ts'
 import { fakeFirstRosterClock } from '../../core/test/first-roster-fixture.ts'
@@ -248,11 +253,19 @@ test.each(apis)(
       }))
       await refused(run.placeholder, SIGN_IN_REQUIRED_MESSAGE)
       expect(dead.calls).toHaveLength(1)
+      const empty = routing(async () => ({
+        refused: { code: 'account_limit_exhausted', limit_window: 'credit' },
+      }))
+      await refused(
+        run.placeholder,
+        `The balance of this API key is used up. Top it up with ${provider}, or choose another model.`,
+      )
+      expect(empty.calls).toHaveLength(1)
 
       await run.trusted.set({ state: 'withdrawn' })
       for (const key of [run.placeholder, 'user-key'])
         await refused(key, withdrawnText)
-      expect(dead.calls).toHaveLength(1)
+      expect(empty.calls).toHaveLength(1)
       expect(run.reads()).toBe(0)
     } finally {
       await run.close()
@@ -294,6 +307,63 @@ test.each(apis)(
     }
   },
 )
+
+for (const { runtime, code, error } of certificateErrors)
+  test.each(apis)(
+    `%s shows only the certificate text for ${runtime}'s error, after one send`,
+    async (api, provider) => {
+      const run = await world(api, provider)
+      const fail = () => {
+        throw error()
+      }
+      try {
+        const { message, events } = await run.served(
+          run.options(run.placeholder, fail),
+        )
+        expect(events).toEqual(['error'])
+        expect(message.errorMessage).toBe(untrustedText('Pi', code))
+        expect(isRetryableAssistantError(message)).toBe(false)
+        expect(run.sent.map((key) => key.replace('Bearer ', ''))).toEqual([
+          'vault-secret',
+        ])
+        const limits = await run.core().core.limits(provider)
+        expect((await limits.marks()).size).toBe(0)
+      } finally {
+        await run.close()
+      }
+    },
+  )
+
+test("Pi keeps a dropped connection's error, and any error of the person's own key", async () => {
+  const run = await world('openai-completions', 'deepseek')
+  const failed = async (key: string, error: () => Error) => {
+    const options = {
+      ...run.options(key, () => {
+        throw error()
+      }),
+      // The provider's SDK waits before each of its retries.
+      maxRetries: 0,
+    }
+    const { message, events } = await (key === run.placeholder
+      ? run.served(options)
+      : run.direct(options))
+    return { text: message.errorMessage, events }
+  }
+  try {
+    expect(await failed(run.placeholder, connectionReset)).toEqual(
+      await failed('user-key', connectionReset),
+    )
+    for (const { error } of certificateErrors) {
+      const options = run.options('user-key', () => {
+        throw error()
+      })
+      const { message } = await run.served({ ...options, maxRetries: 0 })
+      expect(message.errorMessage).toBe((await failed('user-key', error)).text)
+    }
+  } finally {
+    await run.close()
+  }
+})
 
 const pendingText =
   "The vault hasn't listed its keys yet. Send the message again in a moment."
@@ -462,6 +532,7 @@ const codes = Object.keys({
   'consent-required': true,
   'routing-declined': true,
   'routing-no-key': true,
+  'routing-no-balance': true,
   'routing-no-answer': true,
 } satisfies Record<Refusal, true>)
 

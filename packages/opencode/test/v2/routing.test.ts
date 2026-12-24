@@ -407,6 +407,16 @@ test('routing OC2 refusal and no answer authorize and send nothing', async () =>
       SIGN_IN_REQUIRED_MESSAGE,
     ],
     [
+      { refused: { code: 'account_limit_exhausted', limit_window: 'credit' } },
+      'The balance of this API key is used up. Top it up with fixture-a, or choose another model.',
+    ],
+    [
+      {
+        refused: { code: 'account_limit_exhausted', limit_window: 'five_hour' },
+      },
+      'Thalamus routing declined this request, so it was not sent.',
+    ],
+    [
       undefined,
       'Thalamus routing did not answer, so this API key request was not sent.',
     ],
@@ -416,25 +426,25 @@ test('routing OC2 refusal and no answer authorize and send nothing', async () =>
   }
   // With one key left out, routing's answer doesn't speak for all of them.
   const a = h.consumer.snapshot()?.rows[0]?.routeId as string
-  routing(async () => ({
-    refused: {
-      code: 'account_selection_refused',
-      routing_code: 'auth_required',
-    },
-  }))
-  await expect(
-    adapter.chooseAccount({
-      ...scope,
-      phase: 'retry',
-      excluded: [a],
-      rerouteFrom: {
-        accountId: a,
-        limit: { status: 429, reason: 'rate-limit' },
-      },
-    }),
-  ).rejects.toThrow(
-    'Thalamus routing declined this request, so it was not sent.',
-  )
+  for (const refused of [
+    { code: 'account_selection_refused', routing_code: 'auth_required' },
+    { code: 'account_limit_exhausted', limit_window: 'credit' },
+  ]) {
+    routing(async () => ({ refused }))
+    await expect(
+      adapter.chooseAccount({
+        ...scope,
+        phase: 'retry',
+        excluded: [a],
+        rerouteFrom: {
+          accountId: a,
+          limit: { status: 429, reason: 'rate-limit' },
+        },
+      }),
+    ).rejects.toThrow(
+      'Thalamus routing declined this request, so it was not sent.',
+    )
+  }
   expect(h.reads).toEqual([])
 })
 

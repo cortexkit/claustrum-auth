@@ -16,6 +16,7 @@ import {
   hasBillingAccessor,
   initialActivation,
   isCatalogTrustRefusal,
+  isCertificateRefusal,
   type ProviderEntry,
   piEnrollment,
   SlotQueue,
@@ -552,6 +553,8 @@ class PiRuntime {
       } catch (error) {
         if (isCatalogTrustRefusal(error))
           return refusalResponse('catalog-trust', error.message)
+        if (isCertificateRefusal(error))
+          return refusalResponse('certificate', error.message)
         const code = refusalCode(error)
         if (code === 'placement-refused' || code === 'origin-refused')
           this.#latestRefusal.set(served.provider, code)

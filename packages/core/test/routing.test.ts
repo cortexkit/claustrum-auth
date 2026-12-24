@@ -482,6 +482,19 @@ for (const host of ['opencode1', 'pi'] as const) {
         },
         'routing-no-key',
       ],
+      [
+        {
+          refused: { code: 'account_limit_exhausted', limit_window: 'credit' },
+        },
+        'routing-no-balance',
+      ],
+      ...['five_hour', 'seven_day_model', 'unknown', undefined].map(
+        (limit_window) =>
+          [
+            { refused: { code: 'account_limit_exhausted', limit_window } },
+            'routing-declined',
+          ] as const,
+      ),
       [undefined, 'routing-no-answer'],
     ] as const) {
       routing(async () => answer)
@@ -491,6 +504,36 @@ for (const host of ['opencode1', 'pi'] as const) {
     }
     expect(sends).toBe(0)
     expect(h.reads).toEqual([])
+  })
+
+  test(`routing ${host}: a used-up balance among the remaining keys isn't said of all`, async () => {
+    const h = await harness([row('a'), row('b')], host)
+    const { calls } = routing(async (call) =>
+      call === 1
+        ? { account_id: 'account-a' }
+        : {
+            refused: {
+              code: 'account_limit_exhausted',
+              limit_window: 'credit',
+            },
+          },
+    )
+    const serve = createFetch({
+      entry: fixtureEntries[0],
+      placeholder,
+      consumer: h.consumer,
+      host,
+      routing: {
+        sessionId: 'session',
+        provider: 'fixture-a',
+        modelId: 'model',
+      },
+      fetch: async () => new Response('limited', { status: 429 }),
+    })
+    await expect(
+      serve('https://fixture.invalid', { headers: bearer }),
+    ).rejects.toMatchObject({ code: 'routing-declined' })
+    expect(calls).toHaveLength(2)
   })
 
   test(`routing ${host}: retries ask again and exclude every tried key`, async () => {

@@ -5,6 +5,7 @@ import {
   createFetch,
   hasVaultRoutingAccessor,
   isCatalogTrustRefusal,
+  isCertificateRefusal,
   keyPlacement,
   type ProviderEntry,
   type ServingConsumer,
@@ -145,6 +146,8 @@ export function providerFetch(options: ProviderFetchOptions): CoreFetch {
     } catch (error) {
       if (isCatalogTrustRefusal(error))
         throw new ClaustrumRefusal('catalog-trust', error.message)
+      if (isCertificateRefusal(error))
+        throw new ClaustrumRefusal('certificate', error.message)
       if (
         error instanceof Error &&
         error.name === 'ClaustrumAuthError' &&

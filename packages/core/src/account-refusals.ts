@@ -20,6 +20,8 @@ export function accountRefusalText(
       return `No ${provider} key is ready right now. Send the message again in a moment.`
     case 'routing-no-key':
       return `There's no working API key for ${provider}. Add or replace it in the vault.`
+    case 'routing-no-balance':
+      return `The balance of this API key is used up. Top it up with ${provider}, or choose another model.`
     default:
       return undefined
   }

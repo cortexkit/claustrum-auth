@@ -24,6 +24,11 @@ export {
   sharedCatalogTrust,
 } from './catalog-trust.js'
 export {
+  certificateRefusal,
+  isCertificateRefusal,
+  isCertificateText,
+} from './certificates.js'
+export {
   cloudflareAccountVariable,
   cloudflareProvider,
   listedAccountIds,

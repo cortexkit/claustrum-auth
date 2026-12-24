@@ -169,7 +169,70 @@ the vault names for it. Once the vault has the account id, try again, or use
 your own Cloudflare login. See
 [Cloudflare Workers AI](providers.md#cloudflare-workers-ai-the-account-id-in-the-url).
 
+## Every request fails with a certificate error
+
+Many company networks and some security programs inspect HTTPS traffic with a
+certificate authority of their own. When OpenCode or Pi doesn't trust that
+authority, every request to a provider fails. For a request that the plugin
+sends, it names the way out and the certificate code:
+
+> This computer's network checks HTTPS with a certificate that OpenCode doesn't trust. Set NODE_EXTRA_CA_CERTS to your company's root certificate file and restart OpenCode. (UNABLE_TO_VERIFY_LEAF_SIGNATURE)
+
+On Pi the text names Pi. The error is final: the host doesn't retry it, no other
+account is tried, and the account isn't marked. An expired certificate, or one
+for another address, has a text of its own.
+
+A request that the host sends itself keeps the host's error. Those are all
+requests with your own key and, on OpenCode 2, also vault requests with the key
+in `Authorization` and WebSocket connections. The text is then one of these:
+
+- `unable to verify the first certificate`, or the code
+  `UNABLE_TO_VERIFY_LEAF_SIGNATURE`
+- `self signed certificate in certificate chain`, or the code
+  `SELF_SIGNED_CERT_IN_CHAIN`
+- Pi run by Node.js shows only `fetch failed`
+
+Your browser can work all the same, because it uses the computer's own list of
+certificate authorities. Pi run by Node.js doesn't unless you tell it to.
+
+**The setting that works for every host** is `NODE_EXTRA_CA_CERTS`: the full path
+of a PEM file with your company's root certificate. Ask your IT department for
+the file. Then set the variable where OpenCode or Pi starts and restart it:
+
+- **Linux and macOS**, in the startup file of your shell (for fish, use
+  `set -Ux NODE_EXTRA_CA_CERTS /path/to/company-root.pem` once instead):
+
+  ```sh
+  export NODE_EXTRA_CA_CERTS=/path/to/company-root.pem
+  ```
+
+- **Windows**, in Command Prompt; then open a new terminal:
+
+  ```bat
+  setx NODE_EXTRA_CA_CERTS "C:\path\to\company-root.pem"
+  ```
+
+- **OpenCode 2** runs a background service that doesn't see a change in your
+  terminal. Set it there, too:
+
+  ```sh
+  opencode service set env NODE_EXTRA_CA_CERTS /path/to/company-root.pem
+  opencode service restart
+  ```
+
+**Pi run by Node.js**, when your computer already trusts the authority:
+`NODE_USE_SYSTEM_CA=1` is enough and needs no file. It needs Node.js 24.6 or
+newer, or 22.19 or newer in version 22.
+
+The plugin always checks certificates and has no setting to turn that off. The
+connection to the vault is local and uses no certificate.
+
 ## A provider reports insufficient balance
+
+When Thalamus routing knows that the balance of every key it was offered is used
+up, every host shows this, and nothing is sent:
+
+> The balance of this API key is used up. Top it up with deepseek, or choose another model.
 
 A 402 can indicate insufficient balance, a key spending cap or a temporary
 in-flight budget limit. Only a confirmed balance failure moves the request

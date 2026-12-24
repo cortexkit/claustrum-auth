@@ -2,10 +2,12 @@ import {
   type CatalogTrust,
   ClaustrumAuthError,
   type CoreLimits,
+  certificateRefusal,
   cloudflareProvider,
   command,
   type HostFacts,
   isCatalogTrustText,
+  isCertificateText,
   keyPlacement,
   listedAccountIds,
   type MenuConsumer,
@@ -429,16 +431,18 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
         },
       )
       disposers.push(() => installation.dispose())
-      if (trust.enabled) {
+      if (trust.enabled || dedicated.length) {
         // OpenCode 2.6.6 ends a turn whose transport hook throws without asking
         // for a retry. A host that does ask gets a final no. This runs after
-        // the installer, which never saw the refused request and would judge
-        // the retry by an earlier one. The hook is given only the error's
-        // text, so the fixed text identifies the refusal.
+        // the installer, which never saw a request refused for the model list
+        // and would judge the retry by an earlier one, and which leaves a
+        // failed send to the host. The hook is given only the error's text, so
+        // the fixed text identifies the refusal.
         const retryHook = await ctx.session.hook(
           'retry',
           (draft) => {
-            if (isCatalogTrustText(draft.error.message))
+            const { message } = draft.error
+            if (isCatalogTrustText(message) || isCertificateText(message))
               draft.decision = { retry: false }
           },
           scoped,
@@ -470,7 +474,10 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
               )
               Object.assign(draft, { response })
             } catch (error) {
-              throw redactError(error, [secret])
+              throw (
+                certificateRefusal(error, 'OpenCode') ??
+                redactError(error, [secret])
+              )
             } finally {
               // Keep its identity for the response hooks, but never leave a
               // served key on a Request the native transport could send.
