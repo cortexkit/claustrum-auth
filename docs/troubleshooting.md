@@ -115,7 +115,8 @@ The first and the last mean that no key is there for the provider: the vault has
 listed its keys and none is usable, or it has withdrawn the one the request was
 going to use. Pi and OpenCode 1 say the same in their own words. A key that the
 vault marks as needing a new sign-in, because the provider refused it, counts as
-one more such case.
+one more such case. So does a request for which Thalamus routing knows no working
+key.
 
 When Thalamus started OpenCode 2 or Pi, these cases end the turn with one fixed
 sentence instead, which its apps recognise and answer with a sign-in:

@@ -473,6 +473,15 @@ for (const host of ['opencode1', 'pi'] as const) {
         },
         'routing-declined',
       ],
+      [
+        {
+          refused: {
+            code: 'account_selection_refused',
+            routing_code: 'auth_required',
+          },
+        },
+        'routing-no-key',
+      ],
       [undefined, 'routing-no-answer'],
     ] as const) {
       routing(async () => answer)

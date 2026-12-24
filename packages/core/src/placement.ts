@@ -24,6 +24,8 @@ export type Refusal =
   | 'vault-mode-off'
   | 'consent-required'
   | 'routing-declined'
+  // Routing knows no working key among all that the vault lists here.
+  | 'routing-no-key'
   | 'routing-no-answer'
 
 export class ClaustrumAuthError extends Error {

@@ -2,8 +2,8 @@ import { SIGN_IN_REQUIRED_MESSAGE } from '@cortexkit/common-auth/routing-accesso
 import { hasVaultHost } from './host.js'
 
 /**
- * The sentence for a request that no key could serve although no key is known
- * to be missing, the same on every host. Undefined for every other refusal.
+ * The sentence for a request that no key could serve, for the causes that read
+ * the same on every host. Undefined for every other refusal.
  * Pi and OpenCode 1 retry a request whose error contains certain words, so
  * none of these may use them; `hasUnsafeWording` checks that in the tests.
  */
@@ -18,13 +18,20 @@ export function accountRefusalText(
       return `The vault's key list for ${provider} couldn't be saved on this computer, so nothing was sent. Send the message again in a moment.`
     case 'accounts-not-ready':
       return `No ${provider} key is ready right now. Send the message again in a moment.`
+    case 'routing-no-key':
+      return `There's no working API key for ${provider}. Add or replace it in the vault.`
     default:
       return undefined
   }
 }
 
 // 'key-refused' is the vault's `needs_reauth`: the provider refused the key.
-const signInCodes = new Set(['no-vault-account', 'route-gone', 'key-refused'])
+const signInCodes = new Set([
+  'no-vault-account',
+  'route-gone',
+  'routing-no-key',
+  'key-refused',
+])
 
 /**
  * What the person reads for a refusal whose own text is `text`. Thalamus

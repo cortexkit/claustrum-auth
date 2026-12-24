@@ -1,5 +1,7 @@
 import { expect, mock, test } from 'bun:test'
 import { placeholderSecret } from '@cortexkit/common-auth/opencode2'
+import { SIGN_IN_REQUIRED_MESSAGE } from '@cortexkit/common-auth/routing-accessor'
+import { setTestEnv } from '../../../core/test/env.ts'
 import { harness, row, withProviderHarness } from '../../../core/test/fakes.ts'
 import {
   retiredBody,
@@ -382,7 +384,9 @@ test('routing OC2 cancels a pending capacity wait on installer abort', async () 
 })
 
 test('routing OC2 refusal and no answer authorize and send nothing', async () => {
-  const { send, h } = await world()
+  const { send, h, adapter } = await world()
+  // Set only now: the fixture's vault isn't Thalamus's.
+  setTestEnv('CORTEXKIT_VAULT_HOST', 'thalamus')
   for (const [answer, text] of [
     [
       {
@@ -394,6 +398,15 @@ test('routing OC2 refusal and no answer authorize and send nothing', async () =>
       'Thalamus routing declined this request, so it was not sent.',
     ],
     [
+      {
+        refused: {
+          code: 'account_selection_refused',
+          routing_code: 'auth_required',
+        },
+      },
+      SIGN_IN_REQUIRED_MESSAGE,
+    ],
+    [
       undefined,
       'Thalamus routing did not answer, so this API key request was not sent.',
     ],
@@ -401,6 +414,27 @@ test('routing OC2 refusal and no answer authorize and send nothing', async () =>
     routing(async () => answer)
     await expect(send()).rejects.toThrow(text)
   }
+  // With one key left out, routing's answer doesn't speak for all of them.
+  const a = h.consumer.snapshot()?.rows[0]?.routeId as string
+  routing(async () => ({
+    refused: {
+      code: 'account_selection_refused',
+      routing_code: 'auth_required',
+    },
+  }))
+  await expect(
+    adapter.chooseAccount({
+      ...scope,
+      phase: 'retry',
+      excluded: [a],
+      rerouteFrom: {
+        accountId: a,
+        limit: { status: 429, reason: 'rate-limit' },
+      },
+    }),
+  ).rejects.toThrow(
+    'Thalamus routing declined this request, so it was not sent.',
+  )
   expect(h.reads).toEqual([])
 })
 

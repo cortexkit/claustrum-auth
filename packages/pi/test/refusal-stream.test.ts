@@ -240,11 +240,19 @@ test.each(apis)(
       await refused(run.placeholder, routingDeclinedText)
       // A retry inside pi-ai would have asked routing again.
       expect(calls).toHaveLength(1)
+      const dead = routing(async () => ({
+        refused: {
+          code: 'account_selection_refused',
+          routing_code: 'auth_required',
+        },
+      }))
+      await refused(run.placeholder, SIGN_IN_REQUIRED_MESSAGE)
+      expect(dead.calls).toHaveLength(1)
 
       await run.trusted.set({ state: 'withdrawn' })
       for (const key of [run.placeholder, 'user-key'])
         await refused(key, withdrawnText)
-      expect(calls).toHaveLength(1)
+      expect(dead.calls).toHaveLength(1)
       expect(run.reads()).toBe(0)
     } finally {
       await run.close()
@@ -453,6 +461,7 @@ const codes = Object.keys({
   'vault-mode-off': true,
   'consent-required': true,
   'routing-declined': true,
+  'routing-no-key': true,
   'routing-no-answer': true,
 } satisfies Record<Refusal, true>)
 
