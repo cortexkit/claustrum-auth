@@ -1,6 +1,6 @@
 {
   "name": "@cortexkit/opencode-claustrum-auth",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Claustrum vault credentials for OpenCode 1 and OpenCode 2",
   "type": "module",
   "license": "MIT",
@@ -35,7 +35,7 @@
   },
   "dependencies": {
     "@cortexkit/claustrum-client": "^0.27.1",
-    "@cortexkit/common-auth": "^0.78.0",
+    "@cortexkit/common-auth": "^0.80.0",
     "@cortexkit/private-files": "^0.2.2",
     "@cortexkit/subc-client": "^0.29.0"
   },
