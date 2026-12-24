@@ -2194,10 +2194,14 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
         // placeholder stays.
         vault.rows = []
         // The list count advances before the host installs the new roster.
-        // Wait for installation so the turn cannot select a removed row.
+        // Wait for installation so the turn cannot select a removed row. The
+        // next list starts 5 s after the last one was saved for all providers,
+        // and that saving has taken several seconds on a Windows runner (13 s
+        // in all on 2026-12-24). How fast it goes is not this test's subject.
         await run.waitForEvent(
           'roster-applied',
           (entry) => entry.provider === 'fixture-a' && entry.rows === 0,
+          60_000,
         )
         const quiet = run.mock.records.length
         const vanished = await run.turn('fixture-a')
