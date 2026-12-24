@@ -16,3 +16,7 @@ if (destination) {
     },
   }))
 }
+
+// Pi loads an extension file for its default export, so a test can use this file
+// as one.
+export default () => {}

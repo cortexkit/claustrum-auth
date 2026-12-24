@@ -42,8 +42,9 @@ See [the operator's vault rows](providers.md#the-operators-vault-rows).
 ## A model is missing
 
 Pi hides models outside the APIs the plugin serves while the plugin owns that
-provider. For most providers that is one bearer API; for OpenCode Go and
-OpenCode Zen it is all four chat APIs, and only the classifiers are missing. See
+provider. For most providers that is one bearer API. For Fireworks it is both of
+its APIs, so none of its models are missing. For OpenCode Go and OpenCode Zen it
+is all four chat APIs, and only the classifiers are missing. See
 [provider details](providers.md#opencode-go-and-opencode-zen).
 
 OpenCode Zen is not offered on OpenCode 2. xAI uses WebSocket by default on
@@ -89,7 +90,8 @@ Choose another model of the provider, or remove a `package` override for this
 one. If the message says the request carries the key in more than one header,
 remove the extra credential carrier; the plugin requires Authorization alone.
 
-OpenCode Go and OpenCode Zen accept three headers, but only one at a time:
+OpenCode Go and OpenCode Zen accept three headers, and Fireworks accepts
+`Authorization` and `x-api-key`, but only one at a time:
 
 > claustrum-auth plugin: this request does not carry the key for opencode-go in exactly one of the headers Authorization, x-api-key or x-goog-api-key, so it was not sent.
 

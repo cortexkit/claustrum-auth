@@ -24,7 +24,7 @@ import { createPiExtension, placeholderKey } from '../src/extension.ts'
 import { agentDir } from './harness.ts'
 
 async function turn(
-  provider: 'deepseek' | 'cerebras' | 'opencode-go',
+  provider: 'deepseek' | 'cerebras' | 'opencode-go' | 'fireworks',
   ownKey = false,
   retry: false | 402 | 429 = false,
   redirect = false,
@@ -169,7 +169,7 @@ async function turn(
           routingExpectation.onSend?.()
           requests++
           const request = new Request(input, init)
-          if (provider === 'opencode-go') {
+          if (provider === 'opencode-go' || provider === 'fireworks') {
             const reply = serviceReply(new URL(request.url).pathname, '{}')
             return new Response(reply, {
               headers: { 'content-type': 'text/event-stream' },
@@ -213,7 +213,7 @@ async function turn(
       message.stopReason,
       `Pi ended after ${requests} provider request(s): ${message.errorMessage ?? 'no error message'}`,
     ).toBe('stop')
-    if (provider !== 'opencode-go')
+    if (!routingExpectation.api)
       expect(includeUsage).toEqual({ include_usage: true })
     return message
   } finally {
@@ -274,21 +274,22 @@ for (const provider of ['deepseek', 'cerebras'] as const) {
 }
 
 test.each([
-  ['openai-completions', 'chat'],
-  ['openai-responses', 'responses'],
-  ['anthropic-messages', 'messages'],
-  ['google-generative-ai', 'generateContent'],
+  ['opencode-go', 'openai-completions', 'chat'],
+  ['opencode-go', 'openai-responses', 'responses'],
+  ['opencode-go', 'anthropic-messages', 'messages'],
+  ['opencode-go', 'google-generative-ai', 'generateContent'],
+  ['fireworks', 'anthropic-messages', 'messages'],
 ] as const)(
-  'Pi bills an opencode-go reply on %s by its own shape',
-  async (api, shape) => {
+  'Pi bills a reply of %s on %s by its own shape',
+  async (provider, api, shape) => {
     const { reports } = captureBilling()
-    await turn('opencode-go', false, false, false, undefined, undefined, {
+    await turn(provider, false, false, false, undefined, undefined, {
       api,
     })
     const billing = reports.filter((report) => report.kind === 'billing')
     expect(billing).toHaveLength(1)
     expect(billing[0]).toMatchObject({
-      provider: 'opencode-go',
+      provider,
       outcome: 'completed',
     })
     expect(billing[0]?.usage).toEqual(serviceUsage[shape])

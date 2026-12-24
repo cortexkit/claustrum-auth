@@ -51,7 +51,9 @@ headers. For these two services the key goes out in the header the driver chose:
 `Authorization: Bearer`, `x-api-key` or `x-goog-api-key`. Exactly one may carry
 the placeholder; the others are removed. The only allowed origin is
 `https://opencode.ai`, and with `x-goog-api-key` only Google's generateContent
-and Interactions paths are served. For every other provider, Pi registers one
+and Interactions paths are served. Fireworks works the same way with two
+headers, `Authorization: Bearer` and `x-api-key`, at `https://api.fireworks.ai`
+and `https://us.api.fireworks.ai`. For every other provider, Pi registers one
 eligible OpenAI-completions or OpenAI-responses API and hides models using other
 APIs while the provider is vault-owned. See
 [provider details](providers.md#opencode-go-and-opencode-zen).
@@ -63,7 +65,7 @@ APIs while the provider is vault-owned. See
   each send, and limits the redirect chain. It does not follow a cross-origin
   redirect or a redirect URL containing the served key. Pi does not follow any
   redirect on a vault-served `anthropic-platform` request, and neither host
-  follows one when the key of OpenCode Go or Zen is in `x-api-key`.
+  follows one when the key of Fireworks, OpenCode Go or Zen is in `x-api-key`.
 - **OpenCode 2 HTTP with a dedicated key header (`x-goog-api-key` or `x-api-key`):** the
   plugin checks placement, origin and API path before reading the vault, then
   sends the request once using `globalThis.fetch` with manual redirects. The

@@ -595,7 +595,7 @@ const services = supportedProviders.filter((entry) => entry.placements)
 
 test.each(
   services.flatMap((entry) =>
-    (Object.keys(keyHeaders) as (keyof typeof keyHeaders)[]).map(
+    (entry.placements ?? []).map(
       (kind) => [entry.service, kind, entry] as const,
     ),
   ),
@@ -603,7 +603,8 @@ test.each(
   '%s sends the key in %s, where the driver put the placeholder, and never on a redirect to another origin',
   async (_service, kind, entry) => {
     const [header, path] = keyHeaders[kind]
-    const url = `https://opencode.ai${path}`
+    const origin = entry.origins[0] as string
+    const url = `${origin}${path}`
     const id = `apikey:${entry.service}`
     await withProviderHarness(
       [row(id, { providerIds: entry.ids })],
@@ -612,16 +613,16 @@ test.each(
       async (h) => {
         const sent: Request[] = []
         const locations = [
-          // Another origin, and one that only looks like OpenCode's.
-          'https://opencode.ai.example/',
-          'http://opencode.ai/',
+          // An origin that only looks like the service's, and its host over http.
+          `${origin}.example/`,
+          `${origin.replace('https:', 'http:')}/`,
         ]
         const options = { entry, placeholder, consumer: h.consumer }
         const secret = h.secretOf(id)
         // Headers of the person's own config that name another credential.
-        const others = Object.values(keyHeaders)
-          .filter(([name]) => name !== header)
-          .map(([name]) => [name, 'not-the-key'])
+        const others = (entry.placements ?? [])
+          .filter((other) => other !== kind)
+          .map((other) => [keyHeaders[other][0], 'not-the-key'])
         const headers = {
           ...Object.fromEntries(others),
           [header]: keyValue(kind, placeholder),
@@ -655,7 +656,7 @@ test.each(
 )
 
 test('a service with several key headers refuses two carriers, a misplaced one, a key query, other origins and other Google APIs before the vault is read', () => {
-  const [go] = services
+  const go = services.find((entry) => entry.service === 'opencode-go')
   if (!go) throw new Error('missing opencode-go')
   const place = (path: string, headers: HeadersInit) =>
     checkPlacement(

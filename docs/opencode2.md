@@ -49,7 +49,8 @@ for it. Nothing switches it back automatically, not even a restart.
 The plugin puts a vault key only into the provider's own key header, and only on
 a request to one of its allowed `https` origins. That header is
 `Authorization: Bearer`, except for Google's and Anthropic's API keys and for
-OpenCode Go, whose drivers also use `x-api-key` and `x-goog-api-key`
+OpenCode Go, whose drivers also use `x-api-key` and `x-goog-api-key`. Fireworks
+is served in `x-api-key` too, but its drivers here send a bearer
 ([Security](security.md#one-key-header-per-request)). A request is refused
 locally, with no vault read and nothing sent, when:
 

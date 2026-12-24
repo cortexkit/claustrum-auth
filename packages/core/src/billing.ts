@@ -45,12 +45,15 @@ function replySemantics(
 ): BillingSemantics | undefined {
   const shapes = entry.replyBilling
   if (!shapes || !object(value)) return entry.billing
-  if (value.type === 'message' || value.type === 'message_delta')
-    return shapes.messages
-  if (object(value.usageMetadata)) return shapes.generateContent
-  if (object(value.usage) && 'total_input_tokens' in value.usage)
-    return shapes.interactions
-  return entry.billing
+  const shape =
+    value.type === 'message' || value.type === 'message_delta'
+      ? shapes.messages
+      : object(value.usageMetadata)
+        ? shapes.generateContent
+        : object(value.usage) && 'total_input_tokens' in value.usage
+          ? shapes.interactions
+          : undefined
+  return shape ?? entry.billing
 }
 
 /** Retain measured totals without deriving values that later chunks can change. */
@@ -272,6 +275,14 @@ export class BillingAttempt extends ResponseCompletion {
     else if (!this.pi && typeof response.responseId === 'string')
       this.responseId = response.responseId
     const raw = rawBillingUsage(this.entry, response)
+    // Every real request has input or cached tokens, so a message_start whose
+    // counts are all zero is a stand-in for counts that come later, not usage.
+    if (
+      raw &&
+      value.type === 'message_start' &&
+      Object.values(raw.counts).every((counted) => counted === 0)
+    )
+      return
     if (raw?.opencode) {
       // OpenCode's own input excludes cache already; do not mix it with
       // generic prompt totals, even if the namespaces arrive in different chunks.

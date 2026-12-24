@@ -277,9 +277,8 @@ Steps, per provider:
 3. Choose a model of that provider and send one short prompt. **Pass:** a
    normal answer arrives. The owned form offers only the models of the one
    bearer api the plugin registers and hides the rest; the count is in
-   `/claustrum`'s provider line. fireworks hides its `anthropic-messages`
-   models. opencode-go and opencode-zen offer the models of all four chat apis
-   and hide none.
+   `/claustrum`'s provider line. fireworks offers the models of both its apis,
+   and opencode-go and opencode-zen those of all four chat apis; they hide none.
 4. Run `/claustrum` again. **Pass:** the provider line says owned with one
    vault account.
 5. Run `/claustrum release <provider>`. **Pass:** the provider has no Pi login.
@@ -301,6 +300,12 @@ Run these on top of the host's steps above:
   (the open socket is reused, with a fresh vault read). If the host logs
   "session websocket connect failed; using http", record it: the session
   then runs over HTTP, which is also served.
+- **fireworks**, Pi only: send one prompt per api and **pass** when each answers:
+  `accounts/fireworks/models/glm-5p3-flash` (`openai-completions`) and
+  `accounts/fireworks/models/minimax-m3` (`anthropic-messages`). Ask the second
+  one to read a file, so a second request has to carry the tool result back.
+  This is the first check with a real vault key that Fireworks accepts it in
+  `x-api-key`.
 - **opencode-go**: send one prompt per protocol and **pass** when each answers:
   `glm-5.3` (Chat Completions), `gpt-6-luna` (Responses), `claude-haiku-5-5`
   (Messages) and `gemini-4-argon` (Google; the Interactions API on OpenCode 2,

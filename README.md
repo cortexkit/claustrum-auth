@@ -21,7 +21,7 @@ Setup detects the hosts and registers the appropriate package: `@cortexkit/openc
 
 ## Supported providers
 
-The entries below come from the [provider table](packages/core/src/providers.ts). Cells show the host's provider id; `—` means the plugin does not offer that provider on that host. For most providers only models using bearer authentication are served, not every model in a provider's catalog. OpenCode Go and OpenCode Zen are served with their OpenAI-, Anthropic- and Google-shaped models; Pi leaves out their classifiers.
+The entries below come from the [provider table](packages/core/src/providers.ts). Cells show the host's provider id; `—` means the plugin does not offer that provider on that host. For most providers only models using bearer authentication are served, not every model in a provider's catalog. On Pi, Fireworks is served with its OpenAI- and its Anthropic-shaped models. OpenCode Go and OpenCode Zen are served with their OpenAI-, Anthropic- and Google-shaped models; Pi leaves out their classifiers.
 
 | Provider | OpenCode 1 | OpenCode 2 | Pi |
 | --- | --- | --- | --- |

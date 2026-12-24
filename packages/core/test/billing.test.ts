@@ -49,7 +49,7 @@ test.each(supportedProviders)(
       perf_metrics: { 'cached-prompt-tokens': 35 },
       // Gemini's own counters; every other entry ignores them, except the
       // two services that answer in Gemini's shape too (tested below).
-      ...(entry.replyBilling
+      ...(entry.replyBilling?.generateContent
         ? {}
         : {
             usageMetadata: {
@@ -367,8 +367,8 @@ test('split OpenCode write lifetimes are summed from their latest raw counts', (
 const sseReply = (...events: object[]) =>
   events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('')
 
-test.each(
-  ['opencode-go', 'opencode-zen'].flatMap((service) =>
+test.each([
+  ...['opencode-go', 'opencode-zen'].flatMap((service) =>
     (
       [
         '/inference/openai/v1/chat/completions',
@@ -379,7 +379,9 @@ test.each(
       ] as const
     ).map((path) => [service, path] as const),
   ),
-)(
+  ['fireworks', '/inference/v1/chat/completions'],
+  ['fireworks', '/inference/v1/messages'],
+] as const)(
   '%s bills a reply of %s by the shape of that reply',
   async (service, path) => {
     const { reports } = captureBilling()
@@ -396,6 +398,59 @@ test.each(
     )
   },
 )
+
+// Fireworks documents that message_start's usage is always 0 and to be ignored,
+// and that the one message_delta carries the real counts.
+test('a message_start whose counts are all zero is not billed when the reply is cut before its message_delta', async () => {
+  const zeros = {
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_read_input_tokens: 0,
+    cache_creation_input_tokens: 0,
+  }
+  const start = (usage: object) => [
+    {
+      type: 'message_start',
+      message: { id: 'msg_1', type: 'message', usage },
+    },
+    { type: 'content_block_start', index: 0 },
+  ]
+  const end = [
+    {
+      type: 'message_delta',
+      usage: {
+        input_tokens: 40,
+        output_tokens: 9,
+        cache_read_input_tokens: 60,
+        cache_creation_input_tokens: 0,
+      },
+    },
+    { type: 'message_stop' },
+  ]
+  const billed = async (...events: object[]) => {
+    const { reports } = captureBilling()
+    await observeBillingResponse(
+      streamAttempt('fireworks'),
+      new Response(sseReply(...events), {
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+    ).text()
+    expect(reports).toHaveLength(1)
+    return reports[0]
+  }
+  const cut = await billed(...start(zeros))
+  expect(cut).toMatchObject({ outcome: 'cut', provider_response_id: 'msg_1' })
+  expect(cut).not.toHaveProperty('usage')
+  expect(await billed(...start(zeros), ...end)).toMatchObject({
+    outcome: 'completed',
+    usage: { input: 40, output: 9, cache_read: 60, cache_write: 0 },
+  })
+  // Real counts in message_start stay billed.
+  expect(await billed(...start({ ...zeros, input_tokens: 7 }))).toMatchObject({
+    outcome: 'cut',
+    usage: { input: 7, output: 0 },
+  })
+})
 
 test('OpenCode token accounting also wins inside a messages and an interactions reply', async () => {
   const opencode = {

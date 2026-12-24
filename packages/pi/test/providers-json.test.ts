@@ -34,7 +34,13 @@ test('providers.json lists every supported provider in table order', () => {
     hosts: {
       opencode1: { provider: 'fireworks-ai', models: { refused_packages: [] } },
       opencode2: { provider: 'fireworks-ai', models: { refused_packages: [] } },
-      pi: { provider: 'fireworks', models: { api: 'openai-completions' } },
+      pi: {
+        provider: 'fireworks',
+        models: {
+          api: 'openai-completions',
+          apis: ['openai-completions', 'anthropic-messages'],
+        },
+      },
     },
   })
 })
@@ -139,12 +145,17 @@ test("each Pi provider is published with the api the pinned Pi's catalog gives i
   })
 })
 
-test('a provider served on several Pi apis publishes them all, with `api` still the most used one', () => {
+test('a provider served on several Pi apis publishes them all, with `api` still its most used bearer api', () => {
   const several = file.providers.flatMap((entry) => {
     const models = entry.hosts.pi?.models
     return models?.apis ? [[entry.service, models.api, models.apis]] : []
   })
   expect(several).toEqual([
+    [
+      'fireworks',
+      'openai-completions',
+      ['openai-completions', 'anthropic-messages'],
+    ],
     [
       'opencode-go',
       'openai-completions',

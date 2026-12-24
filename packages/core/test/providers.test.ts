@@ -275,7 +275,8 @@ test('every live entry maps its fleet ids to a host id on each host it lists', (
     'google-platform': 'x-goog-api-key',
     'anthropic-platform': 'x-api-key',
   })
-  // Only OpenCode's own two services take the key in more than one header.
+  // Only Fireworks and OpenCode's own two services take the key in more than one
+  // header.
   expect(
     Object.fromEntries(
       supportedProviders.flatMap((entry) =>
@@ -285,6 +286,7 @@ test('every live entry maps its fleet ids to a host id on each host it lists', (
       ),
     ),
   ).toEqual({
+    fireworks: ['bearer', 'x-api-key'],
     'opencode-go': ['bearer', 'x-api-key', 'x-goog-api-key'],
     'opencode-zen': ['bearer', 'x-api-key', 'x-goog-api-key'],
   })

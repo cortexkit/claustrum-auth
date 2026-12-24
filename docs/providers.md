@@ -3,8 +3,8 @@
 The plugin serves a provider only through its supported driver credential
 header and only to the provider's own API origin. Most providers use
 `Authorization: Bearer`; Google Platform uses `x-goog-api-key` and Anthropic
-Platform uses `x-api-key`. OpenCode Go and OpenCode Zen take any one of the
-three. The shipped table is `supportedProviders` in
+Platform uses `x-api-key`. Fireworks takes either a bearer or `x-api-key`, and
+OpenCode Go and OpenCode Zen take any one of the three. The shipped table is `supportedProviders` in
 `packages/core/src/providers.ts`; this page records, per entry, where each id and origin comes from and what the operator's
 vault row must look like for the provider to be served.
 
@@ -111,17 +111,18 @@ Members of `models`:
   list differs per host, because the same package can lead to another driver
   or credential form there. An empty list means no model is refused for its
   driver.
-- `api` (Pi): the pi-ai api the plugin registers for the provider. Without
+- `api` (Pi): the main pi-ai api the plugin registers for the provider. Without
   `apis`, Pi offers only the provider's models of that api. The plugin picks it
   at run time as the bearer api most of the provider's models use; the file
   holds the answer for the pi-ai version this repository pins. A newer Pi, or a
   `models.json` that adds models, can count differently and register the other
   bearer api. A mirrored provider's api is fixed.
 - `apis` (Pi): present only when the plugin serves the provider on more than
-  one pi-ai api, today for OpenCode Go and OpenCode Zen. It lists all of them,
-  `api` included, and Pi offers the provider's models of each. `api` is then
-  the one most of those models use, so a reader that doesn't know `apis` sees
-  too few models, never one that isn't served.
+  one pi-ai api, today for Fireworks, OpenCode Go and OpenCode Zen. It lists all
+  of them, `api` first and the others by their number of models, and Pi offers
+  the provider's models of each. `api` is still the main one, picked as above,
+  even when more models use another: a reader that doesn't know `apis` sees too
+  few models, never one that isn't served.
 - `mirror_of` and `skip_prefixes`: the host has no such provider of its own,
   so the plugin adds it with the models of the host's provider `mirror_of`,
   except ids starting with one of `skip_prefixes`. Only models on that
@@ -140,8 +141,8 @@ pins, which carry the catalogs the hosts themselves use:
 - **Pi** `@earendil-works/pi-ai` 1.3.0, `dist/providers/<id>.js` (the provider
   record with its `baseUrl` and `api`) and `dist/providers/data/<id>.json` (its
   models, grouped by api, each with its `baseUrl`). An extension's provider
-  settings name one api, so except for the two OpenCode services a provider
-  whose models are not `openai-completions` or `openai-responses` is not listed
+  settings name one api, so except for Fireworks and the two OpenCode services a
+  provider whose models are not `openai-completions` or `openai-responses` is not listed
   there.
 - **OpenCode 2** `@opencode/ai` 2.2.0, `dist/providers/*.js` (the driver
   defaults and the auth option each route uses).
@@ -160,7 +161,7 @@ pins, which carry the catalogs the hosts themselves use:
 | cerebras | `cerebras`, base `https://api.cerebras.ai/v1`, `openai-completions` | `providers/cerebras.js`, base `https://api.cerebras.ai/v1`, OpenAIChat protocol | yes |
 | cline-pass | absent from Pi's catalog | `providers/openai-compatible.js` with the catalog's `api.cline.bot` base | yes (OpenAI-compatible bearer) |
 | deepseek | `deepseek`, base `https://api.deepseek.com`, `openai-completions` | `providers/deepseek.js`, base `https://api.deepseek.com/v1` | yes |
-| fireworks | `fireworks`, base `https://api.fireworks.ai/inference`, 8 `openai-completions` and 14 `anthropic-messages` models | `providers/fireworks.js`, base `https://api.fireworks.ai/inference/v1` | yes |
+| fireworks | `fireworks`, base `https://api.fireworks.ai/inference`, 27 `openai-completions` and 46 `anthropic-messages` models (pi-ai 1.11.0) | `providers/fireworks.js`, base `https://api.fireworks.ai/inference/v1` | yes; Pi's `anthropic-messages` models send `x-api-key` (below) |
 | inception | absent from Pi's catalog | `providers/openai-compatible.js` with the catalog's `api.inceptionlabs.ai` base | yes (OpenAI-compatible bearer) |
 | kimi-coding | `kimi-coding`, base `https://api.kimi.com/coding/v1`, `openai-completions` | `providers/moonshot/chat.js` (the host routes `kimi-code-plan-global` through it); the catalog supplies the regional base | yes |
 | minimax-coding-plan | not in Pi 1.3.0's `dist/providers/all.js` | `providers/minimax.js:64-76`, bearer on chat, messages and responses. Catalog bases `https://api.minimax.io/v1` and `https://api.minimax.io/anthropic/v1` | OpenCode 2 yes. OpenCode 1 sends `x-api-key` |
@@ -259,6 +260,22 @@ Host rules that follow:
   router id. In models.dev those models (`accounts/fireworks/routers/*-us`
   and `*-us-spot`) carry that base URL themselves. Both exact HTTPS origins
   are allowed.
+
+- **Fireworks is served on two of Pi's apis.** Pi sends `openai-completions`
+  requests with `Authorization: Bearer` and `anthropic-messages` requests, to
+  `/inference/v1/messages`, with `x-api-key`. Fireworks'
+  [Anthropic compatibility page](https://docs.fireworks.ai/tools-sdks/anthropic-compatibility)
+  (read 2026-12-24) sets the Anthropic SDK up with its normal `apiKey`, which
+  that SDK sends as `x-api-key`, and with base URL
+  `https://api.fireworks.ai/inference`. The page's curl example and the
+  [API reference](https://docs.fireworks.ai/api-reference/anthropic-messages)
+  use a bearer; neither names `x-api-key`, and it has not been checked here with
+  a vault key against the real service. The key goes out in the header the driver
+  chose, as for the two OpenCode services
+  ([below](#opencode-go-and-opencode-zen)). While the vault owns the provider, Pi
+  offers the models of both apis. The OpenCode drivers send Fireworks a bearer;
+  all of its models in models.dev (read 2026-12-24) use
+  `@ai-sdk/openai-compatible`.
 
 - **typesafe is OpenCode only.** Pi registers `typesafe` with its
   `typesafe-system-one` api, which never reaches the caller `fetch`, so the
@@ -389,7 +406,8 @@ removed from the request. With `x-goog-api-key` only `:generateContent`,
 `:streamGenerateContent` and `/interactions` are served, because billing can
 read their usage; other Google paths are refused as `api-refused`. The table
 entry says this as data: `placements` and `googleInteractions` in
-`packages/core/src/providers.ts`. No other provider has them.
+`packages/core/src/providers.ts`. Fireworks has `placements` too, with a bearer
+and `x-api-key` only. No other provider has either.
 
 **Origin and redirects.** The key goes only to `https://opencode.ai`. Unlike
 `Authorization`, the two other headers would stay on a request when an HTTP
@@ -414,10 +432,10 @@ that has not been checked here with a vault key against the real service.
 ### On Pi
 
 Counts from `dist/providers/data/<id>.json` of pi-ai 1.11.0. An extension's
-provider settings in Pi name one api, so for these two services the plugin
-registers a whole provider while the vault owns it (`#ownedProvider` in
+provider settings in Pi name one api, so for these two services and Fireworks the
+plugin registers a whole provider while the vault owns it (`#ownedProvider` in
 `packages/pi/src/extension.ts`), with every api whose key goes into one of the
-three headers. A model on another api, from your `models.json` for example, is
+service's key headers. A model on another api, from your `models.json` for example, is
 not offered.
 
 | api | header | Go | Zen | served while owned |

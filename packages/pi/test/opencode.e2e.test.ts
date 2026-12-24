@@ -1,13 +1,14 @@
-// OpenCode Go and Zen on the real Pi CLI with Pi's own model catalog: each
+// OpenCode Go, Zen and Fireworks on the real Pi CLI with Pi's own catalog: each
 // service answers on several of Pi's apis, and a models.json base URL only
 // moves its address to the mock.
 import { describe, expect, setDefaultTimeout, test } from 'bun:test'
-import { writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
   replaysHistory,
   serviceShape,
   serviceText,
+  serviceUsage,
 } from '../../core/test/opencode-service.ts'
 import { toolPath, toolResult } from '../../core/test/platform-wire.ts'
 import {
@@ -20,6 +21,7 @@ import {
   row,
   secretOf,
   startPi,
+  until,
 } from './harness.ts'
 
 setDefaultTimeout(180_000)
@@ -30,12 +32,27 @@ const keyHeaders = {
   'anthropic-messages': 'x-api-key',
   'google-generative-ai': 'x-goog-api-key',
 } as const
+type Service = 'opencode-go' | 'opencode' | 'fireworks'
+const apisOf = (provider: Service) =>
+  provider === 'fireworks'
+    ? (['openai-completions', 'anthropic-messages'] as const)
+    : (Object.keys(keyHeaders) as (keyof typeof keyHeaders)[])
 
-async function world(provider: string, auth?: Record<string, unknown>) {
+// Writes the billing reports of the Pi process that loads it to a file.
+const billingPreload = path.join(
+  import.meta.dir,
+  '../../opencode/test/v2/e2e/billing-preload.ts',
+)
+
+async function world(
+  provider: Service,
+  options: { auth?: Record<string, unknown>; billing?: boolean } = {},
+) {
   const mock = await mockProvider()
+  const fleetId = provider === 'fireworks' ? 'fireworks-ai' : provider
   const vault = await fakeVault([
-    row('k1', provider),
-    row('k2', provider, { accountId: 'account-k2' }),
+    row('k1', fleetId),
+    row('k2', fleetId, { accountId: 'account-k2' }),
   ])
   const agent = await agentDir({
     models: {
@@ -45,8 +62,9 @@ async function world(provider: string, auth?: Record<string, unknown>) {
         models: [{ id: 'elsewhere', api: 'mistral-conversations' }],
       },
     },
-    auth,
+    auth: options.auth,
   })
+  const billing = path.join(agent.home, 'billing.jsonl')
   await writeFile(path.join(agent.home, toolPath), `${toolResult}\n`)
   const pi = await startPi({
     agent,
@@ -54,6 +72,12 @@ async function world(provider: string, auth?: Record<string, unknown>) {
     vault,
     confirm: true,
     config: { shipped: true },
+    ...(options.billing
+      ? {
+          extensions: [billingPreload],
+          env: { CLAUSTRUM_AUTH_E2E_BILLING: billing },
+        }
+      : {}),
   })
   const models = async () => {
     const listed = await pi.command({ type: 'get_available_models' })
@@ -61,12 +85,12 @@ async function world(provider: string, auth?: Record<string, unknown>) {
       (listed?.models ?? []) as { provider: string; id: string; api: string }[]
     ).filter((model) => model.provider === provider)
   }
-  return { mock, vault, agent, pi, models }
+  return { mock, vault, agent, pi, models, billing }
 }
 
-describe.skipIf(!e2e)('OpenCode Go and Zen on the real Pi host', () => {
-  test.each(['opencode-go', 'opencode'])(
-    '%s offers the models of all four apis, and each sends the key only in its own header and origin',
+describe.skipIf(!e2e)('services with several apis on the real Pi host', () => {
+  test.each(['opencode-go', 'opencode', 'fireworks'] as const)(
+    '%s offers the models of all its chat apis, and each sends the key only in its own header and origin',
     async (provider) => {
       const { mock, vault, agent, pi, models } = await world(provider)
       expect(await pi.slash(`/claustrum use ${provider}`)).toContain(
@@ -76,8 +100,9 @@ describe.skipIf(!e2e)('OpenCode Go and Zen on the real Pi host', () => {
         placeholderOf(provider),
       )
       const offered = await models()
+      const apis = apisOf(provider)
       const counts = Object.fromEntries(
-        Object.keys(keyHeaders).map((api) => [
+        apis.map((api) => [
           api,
           offered.filter((model) => model.api === api).length,
         ]),
@@ -97,7 +122,8 @@ describe.skipIf(!e2e)('OpenCode Go and Zen on the real Pi host', () => {
               String(value).includes(secret),
             ),
           )
-      for (const [api, header] of Object.entries(keyHeaders)) {
+      for (const api of apis) {
+        const header = keyHeaders[api]
         const model = offered.find((item) => item.api === api)
         if (!model) throw new Error(`no ${api} model`)
         const placed: [string, string][] = [
@@ -115,7 +141,13 @@ describe.skipIf(!e2e)('OpenCode Go and Zen on the real Pi host', () => {
           keys: [placed, placed],
         })
         // Pi's own routing header stays on every api.
-        expect(mock.seen.at(-1)?.headers['x-opencode-session']).toBeString()
+        expect(
+          mock.seen.at(-1)?.headers[
+            provider === 'fireworks'
+              ? 'x-session-affinity'
+              : 'x-opencode-session'
+          ],
+        ).toBeString()
         const replay = mock.seen.at(-1)
         const shape = serviceShape(
           new URL(replay?.path ?? '', mock.origin).pathname,
@@ -143,8 +175,9 @@ describe.skipIf(!e2e)('OpenCode Go and Zen on the real Pi host', () => {
       expect(vault.reports).toEqual([])
 
       // A 429 sets the first key aside for a while, whichever header it was in.
-      const api = 'google-generative-ai' satisfies keyof typeof keyHeaders
-      const google = offered.find((item) => item.api === api)?.id as string
+      const api = apis.at(-1) as (typeof apis)[number]
+      const header = keyHeaders[api]
+      const model = offered.find((item) => item.api === api)?.id as string
       const answer = (status: number, message: string) =>
         mock.service((request, response) => {
           if (status === 429) mock.service()
@@ -156,33 +189,31 @@ describe.skipIf(!e2e)('OpenCode Go and Zen on the real Pi host', () => {
             JSON.stringify({
               error: {
                 code: status,
-                message: `${message} ${request.headers['x-goog-api-key']}`,
+                message: `${message} ${request.headers[header]}`,
               },
             }),
           )
         })
       let from = mock.seen.length
       answer(429, 'quota')
-      expect(await pi.turn(provider, google, 'Say hello.')).toMatchObject({
+      expect(await pi.turn(provider, model, 'Say hello.')).toMatchObject({
         text: serviceText,
         error: '',
       })
       expect(
         mock.seen
           .slice(from)
-          .map((request) => request.headers['x-goog-api-key'])
+          .map((request) => request.headers[header])
           .slice(0, 2),
       ).toEqual([first, second])
       // A 401 is reported once for the key that was sent, and never shown.
       // The first key is still set aside, so no other account is left to try.
       from = mock.seen.length
       answer(401, 'bad key')
-      const refused = await pi.turn(provider, google, 'Say hello.')
+      const refused = await pi.turn(provider, model, 'Say hello.')
       expect(refused.error).toContain('bad key')
       expect(
-        mock.seen
-          .slice(from)
-          .map((request) => request.headers['x-goog-api-key']),
+        mock.seen.slice(from).map((request) => request.headers[header]),
       ).toEqual([second])
       expect(vault.reports.map((item) => item.credentialId)).toEqual(['k2'])
       for (const secret of [first, second])
@@ -190,22 +221,50 @@ describe.skipIf(!e2e)('OpenCode Go and Zen on the real Pi host', () => {
     },
   )
 
-  test("a person's own opencode-go key is sent unchanged on every api", async () => {
-    const provider = 'opencode-go'
-    const { mock, vault, pi, models } = await world(provider, {
-      [provider]: { type: 'api_key', key: 'user-own-key' },
+  test('a Fireworks Messages reply is billed by its own shape', async () => {
+    const provider = 'fireworks'
+    const { pi, models, billing } = await world(provider, { billing: true })
+    await pi.slash(`/claustrum use ${provider}`)
+    const model = (await models()).find(
+      (item) => item.api === 'anthropic-messages',
+    )
+    if (!model) throw new Error('no anthropic-messages model')
+    expect(await pi.turn(provider, model.id, 'Say hello.')).toMatchObject({
+      text: serviceText,
+      error: '',
     })
-    const offered = await models()
-    for (const [api, header] of Object.entries(keyHeaders)) {
-      const model = offered.find((item) => item.api === api)
-      if (!model) throw new Error(`no ${api} model`)
-      expect(await pi.turn(provider, model.id, 'Say hello.')).toMatchObject({
-        error: '',
-      })
-      expect(mock.seen.at(-1)?.headers[header]).toBe(
-        header === 'authorization' ? 'Bearer user-own-key' : 'user-own-key',
-      )
+    const reports = async () =>
+      (await readFile(billing, 'utf8').catch(() => ''))
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+    // The tool call and the text after it.
+    await until(async () => (await reports()).length === 2)
+    for (const report of await reports()) {
+      expect(report).toMatchObject({ provider, outcome: 'completed' })
+      expect(report.usage).toEqual(serviceUsage.messages)
     }
-    expect(vault.reads).toEqual([])
   })
+
+  test.each(['opencode-go', 'fireworks'] as const)(
+    "a person's own %s key is sent unchanged on every api",
+    async (provider) => {
+      const { mock, vault, pi, models } = await world(provider, {
+        auth: { [provider]: { type: 'api_key', key: 'user-own-key' } },
+      })
+      const offered = await models()
+      for (const api of apisOf(provider)) {
+        const header = keyHeaders[api]
+        const model = offered.find((item) => item.api === api)
+        if (!model) throw new Error(`no ${api} model`)
+        expect(await pi.turn(provider, model.id, 'Say hello.')).toMatchObject({
+          error: '',
+        })
+        expect(mock.seen.at(-1)?.headers[header]).toBe(
+          header === 'authorization' ? 'Bearer user-own-key' : 'user-own-key',
+        )
+      }
+      expect(vault.reads).toEqual([])
+    },
+  )
 })

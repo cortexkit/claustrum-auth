@@ -382,6 +382,48 @@ test('opencode-go keeps the header its driver chose, and the plugin itself sends
   expect(JSON.stringify([...moved.request.headers])).not.toContain(key)
 })
 
+test('a fireworks key in x-api-key goes out through the plugin with redirects off, and x-goog-api-key is refused', async () => {
+  const provider = 'fireworks-ai'
+  const entry = supportedProviders.find((item) => item.service === 'fireworks')
+  if (!entry) throw new Error('missing fireworks')
+  const account = vaultRowFor(entry)
+  const own: { headers: [string, string][]; redirect?: string }[] = []
+  const { host, vault } = await startServer({
+    rows: [account],
+    catalog: [{ id: provider }],
+    table: [entry],
+    fetchHeaderKey: async (request, init) => {
+      own.push({ headers: [...request.headers], redirect: init.redirect })
+      return new Response('own send', { status: 307 })
+    },
+  })
+  const post = (header: string) =>
+    send(
+      host,
+      provider,
+      new Request('https://api.fireworks.ai/inference/v1/messages', {
+        method: 'POST',
+        headers: { [header]: placeholderSecret(provider) },
+        body: '{}',
+      }),
+    )
+  const key = `secret-${account.id}-1`
+  const sent = await post('x-api-key')
+  expect(own).toEqual([
+    {
+      headers: expect.arrayContaining([['x-api-key', key]]),
+      redirect: 'manual',
+    },
+  ])
+  expect(sent.response?.status).toBe(307)
+  expect(JSON.stringify([...sent.request.headers])).not.toContain(key)
+  await expect(post('x-goog-api-key')).rejects.toThrow(
+    'does not carry the key for fireworks-ai in exactly one of the headers Authorization or x-api-key',
+  )
+  expect(own).toHaveLength(1)
+  expect(vault.reads).toEqual([account.id])
+})
+
 test('a provider the host catalog does not hold gets no login method account', async () => {
   const { host } = await startServer({
     rows: [row('apikey:openrouter', { providerIds: ['openrouter'] })],

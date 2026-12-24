@@ -36,10 +36,13 @@ const countOf = (models: readonly Model<Api>[], api: Api) =>
   models.filter((model) => model.api === api).length
 
 /**
- * The apis the plugin serves for a provider, the one most of its models use
- * first. A provider with one key header gets one api, because Pi's provider
- * settings take only one. A service that takes the key in several headers gets
- * every api that sends it in one of them.
+ * The apis the plugin serves for a provider, the main one first. A provider
+ * with one key header gets one api, because Pi's provider settings take only
+ * one. A service that takes the key in several headers gets every api that
+ * sends it in one of them, the most used first after the main one. While the
+ * vault does not own the provider, only requests on the main api go through the
+ * plugin, which then checks the model list's trust. That is the bearer api most
+ * of its models use, even when more models use another api.
  */
 export function servedApis(
   entry: ProviderEntry | undefined,
@@ -49,11 +52,13 @@ export function servedApis(
   const api = bearerApi(models)
   if (!entry?.placements) return api ? [api] : []
   const { placements } = entry
+  const rank = (item: ServedApi) =>
+    item === api ? Number.POSITIVE_INFINITY : countOf(models, item)
   return allApis
     .filter(
       (api) => placements.includes(apiPlacement[api]) && countOf(models, api),
     )
-    .sort((a, b) => countOf(models, b) - countOf(models, a))
+    .sort((a, b) => rank(b) - rank(a))
 }
 
 // Copy the built-in models whose API uses the entry's key placement. Limits,

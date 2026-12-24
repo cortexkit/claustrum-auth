@@ -47,7 +47,7 @@ test('the served api is the bearer api most models use, completions on a tie, no
   expect(bearerApi([model('a', 'anthropic-messages')])).toBeUndefined()
 })
 
-test('only a service with several key headers serves several apis, its most used one first', () => {
+test('only a service with several key headers serves several apis, its most used bearer api first', () => {
   const models = [
     model('a', 'typesafe-system-one'),
     model('b', 'typesafe-system-one'),
@@ -65,7 +65,15 @@ test('only a service with several key headers serves several apis, its most used
       'anthropic-messages',
       'google-generative-ai',
     ])
-  expect(servedApis(entry('fireworks'), models)).toEqual(['openai-responses'])
+  // A bearer api comes first even when more models use another api.
+  expect(
+    servedApis(entry('fireworks'), [
+      ...models,
+      model('h', 'anthropic-messages'),
+      model('i', 'anthropic-messages'),
+    ]),
+  ).toEqual(['openai-responses', 'anthropic-messages'])
+  expect(servedApis(entry('openrouter'), models)).toEqual(['openai-responses'])
   expect(servedApis(undefined, models)).toEqual(['openai-responses'])
   expect(servedApis(entry('anthropic-platform'), models)).toEqual([
     'anthropic-messages',

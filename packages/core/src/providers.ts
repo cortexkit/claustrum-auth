@@ -85,7 +85,7 @@ export interface ProviderEntry {
   billing?: BillingSemantics
   // For a service that answers in several protocols: how to read a reply that
   // is not OpenAI-shaped. `billing` covers the rest.
-  replyBilling?: Readonly<Record<ReplyShape, BillingSemantics>>
+  replyBilling?: Readonly<Partial<Record<ReplyShape, BillingSemantics>>>
   // OpenCode only: the models.dev driver packages (a model's own
   // `provider.npm`, else the provider's `npm`) whose models are refused,
   // because that host's driver sends the key in a header `placement` or
@@ -151,7 +151,8 @@ const opencodeService = {
 // never part of an origin, so `https://api.deepseek.com` also covers requests
 // to `/v1/chat/completions`. Most entries use `Authorization: Bearer`; the
 // Google and Anthropic API-key entries name their own headers in `placement`,
-// and the two OpenCode services take any of the three (`placements`).
+// Fireworks takes a bearer or `x-api-key`, and the two OpenCode services take
+// any of the three (`placements`).
 //
 // Sources per entry are recorded in `docs/providers.md`, with the exact page
 // each one was taken from.
@@ -214,6 +215,12 @@ export const supportedProviders: readonly ProviderEntry[] = [
       ],
       implicitCache: true,
     },
+    // Its Anthropic-compatible API is documented with the Anthropic SDK's
+    // `apiKey`, which that SDK sends as `x-api-key`, and counts usage as
+    // Anthropic does: `input_tokens` excludes cached tokens.
+    // https://docs.fireworks.ai/tools-sdks/anthropic-compatibility
+    replyBilling: { messages: anthropicUsage },
+    placements: ['bearer', 'x-api-key'],
     ids: ['fireworks-ai'],
     hosts: {
       opencode1: 'fireworks-ai',
