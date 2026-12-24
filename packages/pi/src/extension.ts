@@ -9,6 +9,7 @@ import {
   type CoreFetch,
   type CoreOptions,
   checkPlacement,
+  cloudflareProvider,
   command,
   type createCore,
   createFetch,
@@ -44,6 +45,7 @@ import type {
   Api,
   AssistantMessageEventStream,
   Model,
+  Provider,
   SimpleStreamOptions,
   TranscriptContext,
 } from '@earendil-works/pi-ai'
@@ -111,6 +113,8 @@ interface Served {
   registeredModels?: string
   // The provider's models as Pi composed them while it was not owned.
   models: Model<Api>[]
+  // Cloudflare only: the provider as Pi composed it while it was not owned.
+  composed?: Provider
   marks: Map<string, number>
   lastEnter?: 'entered' | 'failed' | 'incomplete'
   lastExit?: 'cleared' | 'nothing-to-do'
@@ -331,6 +335,8 @@ class PiRuntime {
         this.#ctx.modelRegistry.getAll(),
       ).filter((model) => model.provider === served.provider)
       if (composed.length || !served.entry.mirror) served.models = composed
+      if (served.provider === cloudflareProvider)
+        served.composed = this.#ctx.modelRegistry.getProvider(served.provider)
     }
     // Pi merges a re-registration over the previous one and keeps any field it
     // omits, so registering without `models` would keep the owned list. Only
@@ -345,7 +351,12 @@ class PiRuntime {
       mirror || form === 'owned'
         ? ownedModels(served.models, served.api)
         : undefined
-    startupSync('pi-register', () =>
+    const composed = form === 'owned' ? served.composed : undefined
+    startupSync('pi-register', () => {
+      if (composed) {
+        this.#pi.registerProvider(this.#ownedCloudflare(served, composed))
+        return
+      }
       this.#pi.registerProvider(served.provider, {
         api: served.api,
         streamSimple: (model, context, options) =>
@@ -359,14 +370,52 @@ class PiRuntime {
             }
           : {}),
         ...(models ? { models } : {}),
-      }),
-    )
+      })
+    })
     const modelSet = models
       ?.map((model) => JSON.stringify(model))
       .sort()
       .join('\n')
     served.registered = form
     served.registeredModels = modelSet
+  }
+
+  // Pi's Cloudflare login counts as signed in only with an account id, and an
+  // extension's provider settings can't change that. The owned form therefore
+  // registers a whole provider: its login accepts the placeholder alone and
+  // hands any other key to Pi's own. The base URL then keeps Pi's
+  // `{CLOUDFLARE_ACCOUNT_ID}` in the account's place until the plugin's fetch
+  // writes the served account id there.
+  #ownedCloudflare(served: Served, composed: Provider): Provider {
+    const login = composed.auth.apiKey
+    const models = served.models.filter((model) => model.api === served.api)
+    const stream: Provider['streamSimple'] = (model, context, options) =>
+      this.stream(served, model, context, options)
+    return {
+      id: served.provider,
+      name: composed.name,
+      baseUrl: composed.baseUrl,
+      headers: composed.headers,
+      auth: {
+        apiKey: {
+          ...login,
+          name: login?.name ?? composed.name,
+          resolve: async (input) =>
+            input.credential?.key === served.placeholder
+              ? {
+                  auth: { apiKey: served.placeholder },
+                  source: 'stored credential',
+                }
+              : login?.resolve(input),
+        },
+      },
+      chatApis: [served.api],
+      getModels: () => models,
+      getAllModels: () => models,
+      stream: (model, context, options) =>
+        stream(model, context, options as SimpleStreamOptions),
+      streamSimple: stream,
+    }
   }
 
   stream(

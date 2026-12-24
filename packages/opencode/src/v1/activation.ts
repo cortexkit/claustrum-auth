@@ -1,4 +1,7 @@
-import { transitionActivation } from '@cortexkit/claustrum-auth-core'
+import {
+  cloudflareProvider,
+  transitionActivation,
+} from '@cortexkit/claustrum-auth-core'
 import { type EffectiveCredential, effectiveCredential } from './effective.js'
 import type { ReleasedFlags } from './flags.js'
 import {
@@ -9,8 +12,10 @@ import {
 } from './messages.js'
 import {
   isPlaceholderEntry,
+  type PlaceholderEntry,
   placeholderFor,
   type StoredEntry,
+  storedAccountId,
 } from './placeholder.js'
 
 // OpenCode 1's own auth API. It has no compare-and-set: `set` and `remove` are
@@ -18,7 +23,7 @@ import {
 // after each write (see `useProvider` and `releaseProvider`).
 export interface AuthApi {
   read(provider: string): Promise<StoredEntry>
-  set(provider: string, entry: { type: 'api'; key: string }): Promise<void>
+  set(provider: string, entry: PlaceholderEntry): Promise<void>
   remove(provider: string): Promise<void>
   // Set when OpenCode reads stored credentials from `OPENCODE_AUTH_CONTENT`
   // instead of auth.json, so a written placeholder would never be read.
@@ -32,16 +37,21 @@ export interface ActivationContext {
   // Fresh `vaultAuthority()` and a hub refresh; resolves whether vault
   // mode is on and whether the provider has a routable vault row. `unsaved`
   // names why the vault's list for the provider could not be saved, when the
-  // vault answered but the plugin still holds no list for it.
+  // vault answered but the plugin still holds no list for it. `accountId` is
+  // the first account id the vault lists for the provider, if it knows one.
   vault(provider: string): Promise<{
     vaultOn: boolean
     routable: boolean
     unsaved?: string
+    accountId?: string
   }>
   // What else could make a user key effective: environment and config.
   env(): Readonly<Record<string, string | undefined>>
   envNames(provider: string): Promise<readonly string[]>
   configApiKey(provider: string): boolean
+  // Whether the person already told OpenCode which Cloudflare account to use,
+  // by environment variable or base URL. The plugin then stores no account id.
+  accountConfigured?(provider: string): boolean
   platform?: NodeJS.Platform
 }
 
@@ -88,8 +98,16 @@ export async function useProvider(
       message:
         'claustrum-auth: OPENCODE_AUTH_CONTENT is set, so OpenCode reads stored credentials from that variable and would never read the vault placeholder; unset it first.',
     }
+  // OpenCode builds Cloudflare's URL from an account id, so the placeholder
+  // carries one unless the person configured theirs. It only makes the provider
+  // usable: each request gets the account id of the key that serves it.
+  const needsAccount =
+    provider === cloudflareProvider && !context.accountConfigured?.(provider)
+  const complete = (entry: StoredEntry) =>
+    isPlaceholderEntry(entry, provider) &&
+    (!needsAccount || storedAccountId(entry) !== undefined)
   const stored = await context.auth.read(provider)
-  if (isPlaceholderEntry(stored, provider)) {
+  if (complete(stored)) {
     await context.flags.set(provider, false)
     return {
       ok: true,
@@ -102,7 +120,7 @@ export async function useProvider(
       ok: false,
       message: userCredentialMessage(provider, early, platform),
     }
-  const { unsaved, ...vault } = await context.vault(provider)
+  const { unsaved, accountId, ...vault } = await context.vault(provider)
   if (unsaved !== undefined)
     return { ok: false, message: unsavedRosterMessage(provider, unsaved) }
   const activated = transitionActivation(
@@ -119,9 +137,11 @@ export async function useProvider(
   )
   if (activated.refusal)
     return { ok: false, message: refusalMessage(activated.refusal, provider) }
+  if (provider === cloudflareProvider && !accountId)
+    return { ok: false, message: refusalMessage('account-missing', provider) }
   // The last read before the write.
   const last = await context.auth.read(provider)
-  if (!isPlaceholderEntry(last, provider)) {
+  if (!complete(last)) {
     const late = await userCredential(context, provider, last)
     if (late)
       return {
@@ -131,6 +151,7 @@ export async function useProvider(
     await context.auth.set(provider, {
       type: 'api',
       key: placeholderFor(provider),
+      ...(needsAccount && accountId ? { metadata: { accountId } } : {}),
     })
     const after = await context.auth.read(provider)
     if (!isPlaceholderEntry(after, provider))

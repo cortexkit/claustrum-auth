@@ -103,6 +103,9 @@ export const table: readonly ProviderEntry[] = [
         ? { mirror: { ...entry.mirror, baseURL: `${ORIGIN}/platform/v1` } }
         : {}),
     })),
+  ...(env('CLAUSTRUM_AUTH_E2E_CLOUDFLARE') === '1' ? supportedProviders : [])
+    .filter((entry) => entry.service === 'cloudflare-workers-ai')
+    .map((entry) => ({ ...entry, origins: [ORIGIN] })),
   classA('fixture-a'),
   {
     ...base('fixture-b'),
@@ -207,6 +210,23 @@ const plugin = {
     // Registered before the installer, so they see each transport as the
     // host built it.
     const observers: { dispose(): Promise<void> }[] = []
+    // The host builds Cloudflare's URL itself, from the account id it was
+    // given. Record that URL, then send the request to the mock instead.
+    if (env('CLAUSTRUM_AUTH_E2E_CLOUDFLARE') === '1')
+      observers.push(
+        await ctx.session.hook(
+          'http.request',
+          (draft) => {
+            const built = new URL(draft.request.url)
+            log('cloudflare-url', { kind: draft.kind, url: built.href })
+            draft.request = new Request(
+              new URL(`${built.pathname}${built.search}`, ORIGIN),
+              draft.request,
+            )
+          },
+          { providerID: 'cloudflare-workers-ai' },
+        ),
+      )
     for (const provider of [
       ...ids,
       ...confined.filter((id) => !ids.includes(id)),

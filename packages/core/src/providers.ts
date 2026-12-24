@@ -244,6 +244,25 @@ export const supportedProviders: readonly ProviderEntry[] = [
     origins: ['https://openrouter.ai'],
   },
   {
+    // The account id is part of the base URL,
+    // `https://api.cloudflare.com/client/v4/accounts/<account id>/ai/v1`, so
+    // every request gets the account id of the vault receipt that serves it.
+    service: 'cloudflare-workers-ai',
+    // Usage-priced API with a free daily allocation: https://developers.cloudflare.com/workers-ai/platform/pricing/
+    chargeBasis: 'metered_api',
+    // Prefix caching is on by default for select models: https://developers.cloudflare.com/workers-ai/features/prompt-caching/
+    billing: { ...openAIUsage, implicitCache: true },
+    ids: ['cloudflare-workers-ai'],
+    hosts: {
+      opencode1: 'cloudflare-workers-ai',
+      opencode2: 'cloudflare-workers-ai',
+      pi: 'cloudflare-workers-ai',
+    },
+    class: 'B',
+    origins: ['https://api.cloudflare.com'],
+    accountPath: ['client', 'v4', 'accounts'],
+  },
+  {
     service: 'synthetic',
     // A key spans subscription credits and usage-based top-ups: https://synthetic.new/pricing
     billing: { ...openAIUsage },

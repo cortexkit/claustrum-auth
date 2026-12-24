@@ -397,7 +397,9 @@ describe.skipIf(!e2e)('Pi extension on the real host', () => {
     ])
     vault.servedAccounts.set('b1', null)
     const refused = await pi.turn('fixture-b', 'b1')
-    expect(refused.error).toContain('names no account')
+    expect(refused.error).toContain(
+      'the vault has no account id for this fixture-b key on this computer yet',
+    )
     expect(mock.seen).toHaveLength(1)
     expect(vault.reads).toEqual(['b1', 'b1'])
   })

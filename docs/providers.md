@@ -21,6 +21,7 @@ vault row must look like for the provider to be served.
 | minimax-coding-plan | `minimax-coding-plan` | — | `minimax-coding-plan` | — | `https://api.minimax.io` |
 | ollama-cloud | `ollama-cloud` | `ollama-cloud` | `ollama-cloud` | — | `https://ollama.com` |
 | openrouter | `openrouter` | `openrouter` | `openrouter` | `openrouter` | `https://openrouter.ai` |
+| cloudflare-workers-ai | `cloudflare-workers-ai` | `cloudflare-workers-ai` | `cloudflare-workers-ai` | `cloudflare-workers-ai` | `https://api.cloudflare.com` |
 | synthetic | `synthetic` | `synthetic` | `synthetic` | — | `https://api.synthetic.new` |
 | typesafe | `typesafe` | `typesafe` | `typesafe` | — | `https://api.typesafe.ai` |
 | meta | `meta` | `meta` | `meta` | `meta` | `https://api.meta.ai` |
@@ -31,8 +32,9 @@ vault row must look like for the provider to be served.
 | openai-platform | `openai-platform`, API-key rows only | — | `openai-platform` | `openai-platform` | `https://api.openai.com`; WebSocket handshake on OpenCode 2: `wss://api.openai.com` |
 | anthropic-platform | `anthropic-platform`, API-key rows only | — | `anthropic-platform` | `anthropic-platform` | `https://api.anthropic.com` |
 
-All entries are class A (design section 5.2): the key travels in one header
-only. An origin is scheme, host and port; a path is
+The key travels in one header only. For Cloudflare Workers AI the URL also
+holds the account id (see "Cloudflare Workers AI: the account id in the URL").
+An origin is scheme, host and port; a path is
 never part of it, so `https://api.deepseek.com` also admits
 `/v1/chat/completions`. `—` means the provider is not listed on that host, and
 a vault row for it there is refused as `not-on-this-host`.
@@ -158,6 +160,7 @@ pins, which carry the catalogs the hosts themselves use:
 | minimax-coding-plan | not in Pi 1.3.0's `dist/providers/all.js` | `providers/minimax.js:64-76`, bearer on chat, messages and responses. Catalog bases `https://api.minimax.io/v1` and `https://api.minimax.io/anthropic/v1` | OpenCode 2 yes. OpenCode 1 sends `x-api-key` |
 | ollama-cloud | no registration in pi-ai 1.3.0 `dist/providers/all.js` | `@opencode/ai` 2.2.3 `providers/openai-compatible.js:11`, `AuthOptions.bearer`; catalog base `https://ollama.com/v1` | yes (OpenAI-compatible bearer) |
 | openrouter | `openrouter`, base `https://openrouter.ai/api/v1` | `providers/openrouter.js`, base `https://openrouter.ai/api/v1` | yes |
+| cloudflare-workers-ai | `cloudflare-workers-ai`, base `https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1`, 14 `openai-completions` models and 6 `cloudflare-workers-ai-system-one` classifiers (pi-ai 1.11.0) | `providers/cloudflare-workers-ai.ts`, base from its `accountId` setting, `AuthOptions.bearer` (OpenCode 2.6.7) | yes |
 | synthetic | no registration in pi-ai 1.3.0 `dist/providers/all.js` | `providers/openai-compatible.js:11`, `AuthOptions.bearer`, catalog base `https://api.synthetic.new/openai/v1` | yes |
 | typesafe | `typesafe`, base `https://api.typesafe.ai/v1/`, api `typesafe-system-one` | `providers/typesafe-ai.js`, base `https://api.typesafe.ai/v1`, `AuthOptions.bearer` | OpenCode yes; Pi's api does not take a caller `fetch` |
 | meta | `meta` (`providers/meta.js`), base `https://api.meta.ai/v1`, `openai-responses`, 6 models | `providers/meta.js`, base `https://api.meta.ai/v1`; responses, chat and messages routes all use `AuthOptions.bearer(input, "META_API_KEY")` | yes |
@@ -542,6 +545,67 @@ two-turn tool call against a stand-in Google origin: the vault key reaches it
 only in `x-goog-api-key`, and the second request carries the host's
 `thoughtSignature` back.
 
+## Cloudflare Workers AI: the account id in the URL
+
+Cloudflare's OpenAI-compatible API is
+`https://api.cloudflare.com/client/v4/accounts/<account id>/ai/v1`, with the
+API token as `Authorization: Bearer` ([OpenAI compatible API
+endpoints](https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/),
+read 2026-12-24). The vault row is `apikey:cloudflare-workers-ai`
+(`provider_ids: ["cloudflare-workers-ai"]`, `auth_method: "apikey"`), and the
+vault gives its account id as `account_id` in `list_scoped` and `get_scoped`.
+
+**Every request gets the account id of the key that serves it.** After the
+origin check and the vault read, the plugin writes the account id of the served
+receipt into the path after `/client/v4/accounts/`, whatever the host put there,
+and only then the key into `Authorization`. Two keys of two accounts therefore
+each reach their own account, also when a 429 moves a turn from one to the
+other. A request with your own key keeps your account id and is not touched.
+
+**A key can lack its account id.** One that reached this computer by the
+vault's sync may not have it yet. It can't be used here until the vault knows
+it: OpenCode refuses the activation, and every host refuses the request, with a
+fixed sentence that says so. No address is ever built without an account id. If
+the vault serves several Cloudflare keys, a request routed to the one without
+an account id is refused rather than moved to the next key.
+
+Each host also wants an account id before it builds a request. The plugin
+supplies one only while its own placeholder is the login:
+
+- **OpenCode 2** (2.6.7, `github.com/anomalyco/opencode` at that tag): the
+  built-in plugin takes the account id from the provider's settings, a stored
+  key login or `CLOUDFLARE_ACCOUNT_ID`
+  (`packages/core/src/plugin/provider/cloudflare-workers-ai.ts:45-62`), and the
+  driver refuses to build a request without one
+  (`packages/ai/src/providers/cloudflare-shared.ts:22-34`). Before a session
+  resolves a Cloudflare model, the plugin checks that its placeholder is the
+  active login and that you configured neither `settings.accountId`,
+  `settings.baseURL` nor `CLOUDFLARE_ACCOUNT_ID`. Only then does it set the
+  provider's `accountId` to one the vault lists, and it takes it back once
+  another login is active. It uses the `experimental.model.resolve` hook, which
+  OpenCode has since 2.2.7. On an older OpenCode 2, set
+  `CLOUDFLARE_ACCOUNT_ID` yourself.
+- **OpenCode 1** (1.19.3): the host reads the account id from
+  `CLOUDFLARE_ACCOUNT_ID` or the stored login's `metadata.accountId`
+  (`packages/opencode/src/provider/provider.ts:774-811`). `/claustrum use
+  cloudflare-workers-ai` stores a listed account id beside the placeholder,
+  unless that variable or `options.baseURL` is set. The variable names an
+  account, not a key, so it doesn't block the vault as `CLOUDFLARE_API_KEY`
+  does.
+- **Pi** (1.11.0): Pi counts Cloudflare as signed in only with an account id
+  (`dist/providers/cloudflare-auth.js` of pi-ai). While the vault owns the
+  provider, the plugin registers it with a login that accepts the placeholder
+  alone; the base URL keeps Pi's `{CLOUDFLARE_ACCOUNT_ID}` until the plugin
+  writes the served account id there. Only the `openai-completions` models are
+  offered then, not the System One classifiers.
+
+**Billing.** Usage is priced per model, above a free daily allocation
+([pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/)),
+and prefix caching is on by default for select models, with cached tokens in
+the reply's `usage` ([prompt
+caching](https://developers.cloudflare.com/workers-ai/features/prompt-caching/),
+both read 2026-12-24).
+
 ## OpenAI and Anthropic: Platform API keys
 
 OpenCode 2 and Pi list `openai-platform/<model>` and `anthropic-platform/<model>`
@@ -625,6 +689,7 @@ select the provider either.
 | `apikey:minimax-coding-plan` | `minimax-coding-plan` | `llm-provider` | minimax-coding-plan on OpenCode 2. Refused `not-on-this-host` on OpenCode 1 and Pi |
 | `apikey:ollama-cloud` | `ollama-cloud` | `llm-provider,web-search` | ollama-cloud on OpenCode 1 and 2; refused `not-on-this-host` on Pi. The extra `web-search` category does not change classification |
 | `apikey:openrouter` | `openrouter` | `llm-provider` | openrouter on every host |
+| `apikey:cloudflare-workers-ai` | `cloudflare-workers-ai` | `llm-provider` | cloudflare-workers-ai on every host, once the vault knows its account id |
 | `apikey:synthetic` | `synthetic` | `llm-provider` | synthetic on OpenCode 1 and 2. Pi refuses `not-on-this-host` |
 | `apikey:typesafe` | `typesafe` | `llm-provider` | allowlisted on OpenCode 1 and 2, but unavailable in the checked catalogs; OpenCode 2 refuses `unknown-to-host`, Pi `not-on-this-host` |
 | `apikey:kimi-for-coding` | `kimi-code-plan-global` | `llm-provider` | `kimi-code-plan-global` on OpenCode 1 and 2, `kimi-coding` on Pi |

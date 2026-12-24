@@ -65,7 +65,7 @@ export function refusalMessage(code: string, provider: string): string {
     case 'vault-mode-off':
       return `claustrum-auth: vault mode is off for the claustrum-auth plugin; run its setup with --claustrum, or ${command} release ${provider}.`
     case 'account-missing':
-      return `claustrum-auth: the vault served no account for ${provider}.`
+      return `claustrum-auth: the vault has no account id for this ${provider} key on this computer yet, so the key can't be used here. Nothing was sent.`
     case 'account-path-invalid':
       return `claustrum-auth: the request path for ${provider} has no account segment.`
     case 'body-too-large':

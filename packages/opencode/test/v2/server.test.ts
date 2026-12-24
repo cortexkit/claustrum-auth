@@ -732,7 +732,9 @@ test('class B rewrites the account segment from the served receipt, after author
   )
   await expect(
     send(host, 'fixture-b', post(url, bearer('fixture-b'))),
-  ).rejects.toThrow('served no account id for fixture-b')
+  ).rejects.toThrow(
+    "the vault has no account id for this fixture-b key on this computer yet, so the key can't be used here",
+  )
   expect(vault.reads).toEqual(['b1', 'b2'])
 })
 

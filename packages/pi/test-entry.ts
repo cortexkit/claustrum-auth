@@ -4,6 +4,7 @@
 import '../core/test/routing-preload.ts'
 import { appendFileSync, mkdirSync, rmSync } from 'node:fs'
 import type { ClaustrumScopedClient } from '@cortexkit/common-auth/claustrum'
+import type { Provider } from '@earendil-works/pi-ai'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import {
   createTestCore,
@@ -180,12 +181,18 @@ export default function claustrumAuthTest(pi: ExtensionAPI) {
     )
   const log = config.registrations
   if (!log) return extension(pi)
-  const registerProvider = (name: string, provider: never) => {
+  const registerProvider = (name: string | Provider, provider: never) => {
+    const [id, models] =
+      typeof name === 'string'
+        ? [name, (provider as { models?: unknown[] }).models]
+        : [name.id, name.getModels()]
     appendFileSync(
       log,
-      `${JSON.stringify({ name, models: (provider as { models?: unknown[] }).models?.length ?? null })}\n`,
+      `${JSON.stringify({ name: id, models: models?.length ?? null })}\n`,
     )
-    return pi.registerProvider(name, provider)
+    return typeof name === 'string'
+      ? pi.registerProvider(name, provider)
+      : pi.registerProvider(name)
   }
   const recorded = new Proxy(pi, {
     get(target, key) {

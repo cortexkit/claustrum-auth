@@ -34,6 +34,7 @@ The entries below come from the [provider table](packages/core/src/providers.ts)
 | MiniMax Token Plan | — | `minimax-coding-plan` | — |
 | Ollama Cloud | `ollama-cloud` | `ollama-cloud` | — |
 | OpenRouter | `openrouter` | `openrouter` | `openrouter` |
+| Cloudflare Workers AI | `cloudflare-workers-ai` | `cloudflare-workers-ai` (2.2.7 or later) | `cloudflare-workers-ai` |
 | Synthetic | `synthetic` | `synthetic` | — |
 | Meta | `meta` | `meta` | `meta` |
 | xAI | `xai` | `xai` (WebSocket by default) | `xai` |

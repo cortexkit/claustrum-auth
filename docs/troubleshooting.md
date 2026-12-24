@@ -116,6 +116,17 @@ row's current enabled/active state. If the account changed, repeat the host's
 activation flow so it picks up the current roster. Do not re-enroll every
 time a provider request fails.
 
+### Cloudflare: the vault has no account id for the key
+
+> claustrum-auth plugin: the vault has no account id for this cloudflare-workers-ai key on this computer yet, so the key can't be used here. Nothing was sent.
+
+Cloudflare's address holds the account id, and the vault doesn't know it for
+this key on this computer, for example because the key arrived by sync. Setting
+`CLOUDFLARE_ACCOUNT_ID` does not help: a vault key is only sent to the account
+the vault names for it. Once the vault has the account id, try again, or use
+your own Cloudflare login. See
+[Cloudflare Workers AI](providers.md#cloudflare-workers-ai-the-account-id-in-the-url).
+
 ## A provider reports insufficient balance
 
 A 402 can indicate insufficient balance, a key spending cap or a temporary

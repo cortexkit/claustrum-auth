@@ -294,6 +294,7 @@ test('reserved matrix never admits reserved providers alone or beside others', (
     'minimax-coding-plan',
     'ollama-cloud',
     'openrouter',
+    'cloudflare-workers-ai',
     'synthetic',
     'typesafe',
     'meta',

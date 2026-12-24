@@ -38,6 +38,10 @@ export function vaultRefusedText(provider: string) {
   return `claustrum-auth plugin: the Claustrum vault did not authorize an account for ${provider}. Check the account with ck auth status. ${fix}`
 }
 
+export function accountMissingText(provider: string) {
+  return `claustrum-auth plugin: the vault has no account id for this ${provider} key on this computer yet, so the key can't be used here. Nothing was sent.`
+}
+
 export function placementText(provider: string, header: string) {
   // The installer names the first header that carries the placeholder; when
   // that is Authorization itself, the refusal is that another one does too.
@@ -77,7 +81,7 @@ function refusalText(
     case 'placement-refused':
       return placementText(provider, 'a header other than Authorization')
     case 'account-missing':
-      return `claustrum-auth plugin: the vault served no account id for ${provider}, which this provider needs in its URL, so the request was not sent.`
+      return accountMissingText(provider)
     case 'account-path-invalid':
       return `claustrum-auth plugin: the request URL for ${provider} has no account segment the plugin can fill, so it was not sent.`
     case 'no-vault-account':

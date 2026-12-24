@@ -157,6 +157,7 @@ Command per provider (the method id is `claustrum-auth`):
 | minimax-coding-plan | `opencode auth login minimax-coding-plan --method claustrum-auth` |
 | ollama-cloud | `opencode auth login ollama-cloud --method claustrum-auth` |
 | openrouter | `opencode auth login openrouter --method claustrum-auth` |
+| cloudflare-workers-ai | `opencode auth login cloudflare-workers-ai --method claustrum-auth` |
 | synthetic | `opencode auth login synthetic --method claustrum-auth` |
 | typesafe | `opencode auth login typesafe --method claustrum-auth` |
 | meta | `opencode auth login meta --method claustrum-auth` |
@@ -214,6 +215,7 @@ a slash command, because OpenCode 1 has one auth hook per provider:
 | minimax-coding-plan | Not served: `not-on-this-host` (driver sends `x-api-key`) |
 | ollama-cloud | `/claustrum use ollama-cloud` |
 | openrouter | `/claustrum use openrouter` |
+| cloudflare-workers-ai | `/claustrum use cloudflare-workers-ai` |
 | synthetic | `/claustrum use synthetic` |
 | typesafe | `/claustrum use typesafe` |
 | meta | `/claustrum use meta` |
@@ -250,6 +252,7 @@ Command per provider (Pi's own ids):
 | fireworks | `/claustrum use fireworks` |
 | kimi-coding | `/claustrum use kimi-coding` |
 | openrouter | `/claustrum use openrouter` |
+| cloudflare-workers-ai | `/claustrum use cloudflare-workers-ai` |
 | meta | `/claustrum use meta` |
 | xai | `/claustrum use xai` |
 | opencode-go | `/claustrum use opencode-go` |

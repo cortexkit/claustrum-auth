@@ -910,6 +910,165 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
     )
   })
 
+  describe('cloudflare-workers-ai', () => {
+    const provider = 'cloudflare-workers-ai'
+    const first = '0123456789abcdef0123456789abcdef'
+    const second = 'fedcba9876543210fedcba9876543210'
+    const own = '00000000000000000000000000000000'
+    const row = (id: string, accountId?: string): VaultRow => ({
+      id,
+      providerIds: [provider],
+      accountId,
+    })
+    const chat = (account: string) =>
+      `/client/v4/accounts/${account}/ai/v1/chat/completions`
+    const missing =
+      "the vault has no account id for this cloudflare-workers-ai key on this computer yet, so the key can't be used here. Nothing was sent."
+    const beforeStart = async (run: Scenario) => {
+      run.env.CLAUSTRUM_AUTH_E2E_CLOUDFLARE = '1'
+    }
+    // Turns on a model of the host's own Cloudflare catalog. The catalog is
+    // only listed once the plugin is set up, so ask after a login.
+    async function turnOf(run: Scenario) {
+      const listed = new URL('/api/model', run.serverURL)
+      listed.searchParams.set('location[directory]', run.project)
+      const [model] = modelsOf(
+        await run.api('GET', `${listed.pathname}${listed.search}`),
+        provider,
+      )
+      if (!model) throw new Error('no Cloudflare model listed')
+      return () =>
+        run.cli(`turn ${provider}`, [
+          'run',
+          '--server',
+          run.serverURL,
+          '--format',
+          'json',
+          '--model',
+          `${provider}/${model}`,
+          'Say hello.',
+        ])
+    }
+    const primaries = (run: Scenario) =>
+      run
+        .wire({ kind: 'primary' })
+        .map(({ path, authorization }) => ({ path, authorization }))
+    const built = (run: Scenario) =>
+      run
+        .events('cloudflare-url')
+        .filter(({ kind }) => kind === 'primary')
+        .map(({ url }) => url)
+
+    test('each vault key reaches its own account with no account id configured, also after a restart, and no redirect carries a key away', async () => {
+      await scenario(
+        [row('a', first), row('b', second)],
+        async (run) => {
+          expect((await run.login(provider)).exit).toBe(0)
+          const turn = await turnOf(run)
+          expect((await turn()).exit).toBe(0)
+          // The host built its own request for Cloudflare, with a listed id.
+          expect(built(run)).toEqual([
+            `https://api.cloudflare.com${chat(first)}`,
+          ])
+          const [a, b] = ['a', 'b'].map((id) => run.vault.secret(id))
+          expect(primaries(run)).toEqual([
+            { path: chat(first), authorization: `Bearer ${a}` },
+          ])
+          // The stored login is there from the start this time.
+          await run.restart()
+          run.mock.next({
+            type: 'status',
+            status: 429,
+            headers: { 'retry-after': '120' },
+          })
+          expect((await turn()).exit).toBe(0)
+          expect(primaries(run).slice(1)).toEqual([
+            { path: chat(first), authorization: `Bearer ${a}` },
+            { path: chat(second), authorization: `Bearer ${b}` },
+          ])
+          run.mock.next({
+            type: 'redirect',
+            status: 307,
+            location: () => `${run.mock.otherURL}${chat(second)}`,
+          })
+          await turn()
+          // The redirect was followed, so the absence of a key is real.
+          expect(run.wire({ server: 'other' })).toHaveLength(1)
+          expect(run.wire({ server: 'other' })[0]?.authorization).toBeNull()
+          expect(onWire(run, placeholderSecret(provider))).toEqual([])
+          run.mustNotLeak(a as string, b as string)
+        },
+        { beforeStart },
+      )
+    }, 300_000)
+
+    test('a vault key without an account id is refused at sign-in and in a turn, and nothing is sent', async () => {
+      await scenario(
+        [row('a')],
+        async (run) => {
+          const refused = await run.login(provider)
+          expect(refused.exit).not.toBe(0)
+          expect(refused.output).toContain(missing)
+          run.vault.rows = [row('a', first)]
+          expect((await run.login(provider)).exit).toBe(0)
+          const turn = await turnOf(run)
+          const refusedTurn = async () => {
+            const { output } = await turn()
+            expect(output).toContain(missing)
+            expect(output).not.toContain(first)
+            expect(run.mock.records).toEqual([])
+          }
+          // The plugin still knows the account this key had, but the vault's
+          // reply names none: refused after the read.
+          run.vault.rows = [row('a')]
+          await run.restart()
+          await refusedTurn()
+          const reads = run.vault.reads.length
+          expect(reads).toBeGreaterThan(0)
+          // A key whose account was never known: refused before any read.
+          run.vault.rows = [row('c')]
+          await run.restart()
+          await refusedTurn()
+          expect(run.vault.reads).toHaveLength(reads)
+        },
+        { beforeStart },
+      )
+    }, 300_000)
+
+    test("a person's own account id is never replaced in the host, and their own key keeps it on the wire", async () => {
+      await scenario(
+        [row('a', first)],
+        async (run) => {
+          expect((await run.login(provider)).exit).toBe(0)
+          const turn = await turnOf(run)
+          expect((await turn()).exit).toBe(0)
+          await run.useKey(provider, 'user-own-key')
+          expect((await turn()).exit).toBe(0)
+          expect(built(run)).toEqual([
+            `https://api.cloudflare.com${chat(own)}`,
+            `https://api.cloudflare.com${chat(own)}`,
+          ])
+          expect(primaries(run)).toEqual([
+            {
+              path: chat(first),
+              authorization: `Bearer ${run.vault.secret('a')}`,
+            },
+            { path: chat(own), authorization: 'Bearer user-own-key' },
+          ])
+          expect(run.vault.reads).toContain('a')
+        },
+        {
+          beforeStart: async (run) => {
+            await beforeStart(run)
+            const config = JSON.parse(readFileSync(run.configFile, 'utf8'))
+            config.providers[provider] = { settings: { accountId: own } }
+            writeFileSync(run.configFile, JSON.stringify(config))
+          },
+        },
+      )
+    }, 300_000)
+  })
+
   test('anthropic-platform returns the cross-origin 307 without forwarding x-api-key', async () => {
     const platform = platformModels.find(
       ({ provider }) => provider === 'anthropic-platform',

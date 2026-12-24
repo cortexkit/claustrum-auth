@@ -119,12 +119,21 @@ export interface FakeHost {
       authorize: (answer: unknown) => Promise<{ callback: Promise<unknown> }>
     }
   >
+  /** How often the plugin asked the host to rebuild its providers. */
+  reloads: () => number
   dispose(): void
 }
 
-export function fakeHost(
-  catalog: readonly { id: string; integrationID?: string }[],
-): FakeHost {
+export interface CatalogRecord {
+  id: string
+  integrationID?: string
+  /** Settings the host's own plugins set, before this plugin's transform. */
+  settings?: Record<string, unknown>
+  /** The person's configured settings, which the host applies last. */
+  configured?: Record<string, unknown>
+}
+
+export function fakeHost(catalog: readonly CatalogRecord[]): FakeHost {
   const hooks = new Map<string, Registered[]>()
   const eventSubscriptions: FakeHost['eventSubscriptions'] = []
   const commands: FakeHost['commands'] = new Map()
@@ -132,6 +141,23 @@ export function fakeHost(
   const selected: FakeHost['selected'] = new Map()
   const methods: FakeHost['methods'] = new Map()
   const providerTransforms = new Set<(editor: unknown) => void>()
+  let reloads = 0
+  // The host rebuilds its providers from the catalog on every read.
+  const settingsOf = (record: CatalogRecord) => {
+    const info = { id: record.id, settings: record.settings }
+    const editor = {
+      list: () => [{ provider: info, models: new Map() }],
+      get: (id: string) =>
+        id === record.id ? { provider: info, models: new Map() } : undefined,
+      add: () => {},
+      update: (_id: string, update: (value: typeof info) => void) =>
+        update(info),
+    }
+    for (const transform of providerTransforms) transform(editor)
+    return info.settings || record.configured
+      ? { ...info.settings, ...record.configured }
+      : undefined
+  }
   const abort = new AbortController()
   const registration = (remove: () => void) => ({
     dispose: async () => remove(),
@@ -219,15 +245,20 @@ export function fakeHost(
       get: async ({ providerID }: { providerID: string }) => {
         const record = catalog.find((entry) => entry.id === providerID)
         if (!record) throw new Error(`Provider not found: ${providerID}`)
+        const settings = settingsOf(record)
         return {
           location: {},
           data: {
             id: record.id,
+            ...(settings ? { settings } : {}),
             ...(record.integrationID
               ? { integrationID: record.integrationID }
               : {}),
           },
         }
+      },
+      reload: async () => {
+        reloads++
       },
       list: async () => {
         const editor = {
@@ -255,6 +286,7 @@ export function fakeHost(
     commands,
     synthetic,
     selected,
+    reloads: () => reloads,
     dispose: () => abort.abort(),
   }
 }
@@ -291,7 +323,7 @@ export interface FakeVault {
 export async function startServer(
   options: {
     rows?: ScopedInventoryRow[]
-    catalog?: readonly { id: string; integrationID?: string }[]
+    catalog?: readonly CatalogRecord[]
     offline?: boolean
     mode?: 'vault' | 'local'
     hosted?: 'missing' | 'relay'

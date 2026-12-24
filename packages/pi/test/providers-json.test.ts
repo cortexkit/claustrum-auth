@@ -132,6 +132,7 @@ test("each Pi provider is published with the api the pinned Pi's catalog gives i
     fireworks: 'openai-completions',
     'kimi-coding': 'openai-completions',
     openrouter: 'openai-completions',
+    'cloudflare-workers-ai': 'openai-completions',
     meta: 'openai-responses',
     xai: 'openai-responses',
     'opencode-go': 'openai-completions',

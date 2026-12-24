@@ -184,7 +184,9 @@ test.each(
           ? '/v1/messages'
           : entry.service === 'openai-platform'
             ? '/v1/responses'
-            : '/v1/chat/completions'
+            : entry.accountPath
+              ? `/${entry.accountPath.join('/')}/seed/ai/v1/chat/completions`
+              : '/v1/chat/completions'
       const owned: Record<string, string> = google
         ? { 'x-goog-api-key': placeholderSecret(provider) }
         : bearer(provider)
@@ -215,6 +217,9 @@ test.each(
         expect(seen).toEqual([])
         expect(sent.response).toBeUndefined()
       }
+      expect(new URL(sent.request.url).pathname).toBe(
+        path.replace('/seed/', `/account-${entry.service}/`),
+      )
       expect(vault.reads).toEqual([credential])
       for (const lookalike of [
         `${origin.protocol}//${origin.hostname}.example`,

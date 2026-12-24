@@ -338,3 +338,82 @@ test('the env check looks names up exactly, as OpenCode 1 does in its copy of th
     }),
   ).toBeUndefined()
 })
+
+const cloudflare = 'cloudflare-workers-ai'
+const account = '0123456789abcdef0123456789abcdef'
+const cloudflarePlaceholder = {
+  type: 'api',
+  key: placeholderFor(cloudflare),
+  metadata: { accountId: account },
+}
+
+function cloudflareContext(
+  auth: AuthApi,
+  extra: Partial<ActivationContext> = {},
+) {
+  return context(auth, {
+    listed: (provider) => provider === cloudflare,
+    vault: async () => ({ vaultOn: true, routable: true, accountId: account }),
+    envNames: async () => ['CLOUDFLARE_API_KEY'],
+    ...extra,
+  })
+}
+
+test("Cloudflare: use stores the vault's account id beside the placeholder, and release removes both", async () => {
+  const auth = fakeAuth()
+  const ctx = await cloudflareContext(auth.api)
+  expect((await useProvider(ctx, cloudflare)).ok).toBe(true)
+  expect(auth.file[cloudflare]).toEqual(cloudflarePlaceholder)
+  expect((await useProvider(ctx, cloudflare)).message).toContain('already uses')
+  expect(auth.writes).toEqual([`set ${cloudflare}`])
+  expect((await releaseProvider(ctx, cloudflare)).message).toContain(
+    'placeholder removed',
+  )
+  expect(auth.file).toEqual({})
+})
+
+test('Cloudflare: an account id the person configured is left alone, and use adds one after it is gone', async () => {
+  const auth = fakeAuth()
+  let configured = true
+  const ctx = await cloudflareContext(auth.api, {
+    accountConfigured: () => configured,
+  })
+  expect((await useProvider(ctx, cloudflare)).ok).toBe(true)
+  const { metadata: _metadata, ...bare } = cloudflarePlaceholder
+  expect(auth.file[cloudflare]).toEqual(bare)
+  configured = false
+  expect((await useProvider(ctx, cloudflare)).ok).toBe(true)
+  expect(auth.file[cloudflare]).toEqual(cloudflarePlaceholder)
+})
+
+test('Cloudflare: use refuses a vault key without an account id and stores nothing', async () => {
+  const auth = fakeAuth()
+  const ctx = await cloudflareContext(auth.api, {
+    vault: async () => ({ vaultOn: true, routable: true }),
+  })
+  expect(await useProvider(ctx, cloudflare)).toEqual({
+    ok: false,
+    message:
+      "claustrum-auth: the vault has no account id for this cloudflare-workers-ai key on this computer yet, so the key can't be used here. Nothing was sent.",
+  })
+  expect(auth.writes).toEqual([])
+})
+
+test('Cloudflare: only the account id may stand beside the placeholder, and only for Cloudflare', () => {
+  expect(isPlaceholderEntry(cloudflarePlaceholder, cloudflare)).toBe(true)
+  for (const metadata of [
+    {},
+    { accountId: 1 },
+    { accountId: account, gatewayId: 'g' },
+    'text',
+  ])
+    expect(
+      isPlaceholderEntry({ ...cloudflarePlaceholder, metadata }, cloudflare),
+    ).toBe(false)
+  expect(
+    isPlaceholderEntry({ ...cloudflarePlaceholder, extra: 1 }, cloudflare),
+  ).toBe(false)
+  expect(
+    isPlaceholderEntry({ ...placeholder, metadata: { accountId: account } }, P),
+  ).toBe(false)
+})

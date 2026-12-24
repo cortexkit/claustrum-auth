@@ -38,22 +38,8 @@ export const fixtureEntries: readonly ProviderEntry[] = [
 
 // Catalog simulations do not enable providers. Real entries must verify bearer
 // placement, origins, redirects and redaction on each host before publication.
-// This is the shipped table plus the services that have no live entry yet.
-export const catalogEntries: readonly ProviderEntry[] = [
-  ...supportedProviders,
-  {
-    service: 'cloudflare-workers-ai',
-    ids: ['cloudflare-workers-ai'],
-    hosts: {
-      opencode1: 'cloudflare-workers-ai',
-      opencode2: 'cloudflare-workers-ai',
-      pi: 'cloudflare-workers-ai',
-    },
-    class: 'B',
-    origins: ['https://api.cloudflare.com'],
-    accountPath: ['client', 'v4', 'accounts'],
-  },
-]
+// Every service has a live entry now, so this is the shipped table.
+export const catalogEntries: readonly ProviderEntry[] = supportedProviders
 
 export function createTestCore(
   options: CoreOptions,

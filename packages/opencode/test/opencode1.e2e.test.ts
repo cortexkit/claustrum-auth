@@ -369,9 +369,159 @@ describe.skipIf(!enabled)(`OpenCode 1 real host (${process.platform})`, () => {
       })
       const before = (await gets(p)).length
       const missing = await h.turn('fixture-b')
-      expect(missing.error).toContain('served no account')
+      expect(missing.error).toContain(
+        'the vault has no account id for this fixture-b key on this computer yet',
+      )
       expect(turns()).toEqual([])
       expect((await gets(p)).length).toBeGreaterThan(before)
+      await stopAll()
+    },
+    timeout,
+  )
+
+  // OpenCode 1 fills this template from the stored login's account id, or from
+  // the person's own CLOUDFLARE_ACCOUNT_ID. Only the host part is the mock's.
+  const cloudflare = 'cloudflare-workers-ai'
+  const cloudflareProvider = () => ({
+    [cloudflare]: {
+      npm: '@ai-sdk/openai-compatible',
+      api: `${mock.origin}/client/v4/accounts/\${CLOUDFLARE_ACCOUNT_ID}/ai/v1`,
+      env: ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_KEY'],
+      models: { m: { name: 'm', limit: { context: 8000, output: 1000 } } },
+    },
+  })
+  const firstAccount = '0123456789abcdef0123456789abcdef'
+  const secondAccount = 'fedcba9876543210fedcba9876543210'
+  const chat = (account: string) =>
+    `/client/v4/accounts/${account}/ai/v1/chat/completions`
+
+  test(
+    'Cloudflare: use stores a listed account id, and each vault key reaches its own account',
+    async () => {
+      reset()
+      const p = await profile('cloudflare', mock, {
+        rows: [
+          vaultRow('a', cloudflare, { accountId: undefined }),
+          vaultRow('b', cloudflare, { accountId: undefined }),
+        ],
+        served: {
+          a: { material: 'vault-key-1' },
+          b: { material: 'vault-key-2' },
+        },
+      })
+      p.env.CLAUSTRUM_AUTH_E2E_REAL_ROWS = '1'
+      await p.config(cloudflareProvider())
+      let h = await host(p)
+      const missing =
+        "the vault has no account id for this cloudflare-workers-ai key on this computer yet, so the key can't be used here."
+      expect(await h.command(await h.session(), `use ${cloudflare}`)).toContain(
+        missing,
+      )
+      expect((await p.auth())[cloudflare]).toBeUndefined()
+      await stopAll()
+      await p.vault({
+        rows: [
+          vaultRow('a', cloudflare, { accountId: firstAccount }),
+          vaultRow('b', cloudflare, { accountId: secondAccount }),
+        ],
+      })
+      h = await host(p)
+      expect(await h.command(await h.session(), `use ${cloudflare}`)).toContain(
+        'now uses the vault',
+      )
+      expect((await p.auth())[cloudflare]).toEqual({
+        type: 'api',
+        key: placeholderOf(cloudflare),
+        metadata: { accountId: firstAccount },
+      })
+      await stopAll()
+      h = await host(p)
+      mock.reply = (request) =>
+        request.headers.authorization === 'Bearer vault-key-1'
+          ? {
+              kind: 'status',
+              status: 429,
+              body: '{"error":{"message":"limited"}}',
+              headers: { 'retry-after': '120' },
+            }
+          : { kind: 'ok' }
+      expect((await h.turn(cloudflare)).error).toBeUndefined()
+      expect(turns().map((r) => [r.path, r.headers.authorization])).toEqual([
+        [chat(firstAccount), 'Bearer vault-key-1'],
+        [chat(secondAccount), 'Bearer vault-key-2'],
+      ])
+      // A cross-origin redirect is not followed.
+      mock.requests.length = 0
+      mock.reply = () => ({
+        kind: 'redirect',
+        status: 307,
+        location: `${second.origin}${chat(secondAccount)}`,
+      })
+      await h.turn(cloudflare)
+      expect(turns().map((r) => r.path)).toEqual([chat(secondAccount)])
+      expect(second.requests).toEqual([])
+      // The vault loses the account ids: refused, with nothing sent.
+      mock.requests.length = 0
+      await p.vault({
+        rows: [vaultRow('a', cloudflare, { accountId: undefined })],
+        served: { a: { material: 'vault-key-1', accountId: null } },
+      })
+      await stopAll()
+      h = await host(p)
+      expect((await h.turn(cloudflare)).error).toContain(missing)
+      expect(turns()).toEqual([])
+      expect(
+        await h.command(await h.session(), `release ${cloudflare}`),
+      ).toContain('placeholder removed')
+      expect((await p.auth())[cloudflare]).toBeUndefined()
+      await stopAll()
+    },
+    timeout,
+  )
+
+  test(
+    "Cloudflare: a person's own account id is kept, and their own key works as without the vault",
+    async () => {
+      reset()
+      const p = await profile('cloudflare-own', mock, {
+        rows: [vaultRow('a', cloudflare, { accountId: firstAccount })],
+        served: { a: { material: 'vault-key-1' } },
+      })
+      p.env.CLAUSTRUM_AUTH_E2E_REAL_ROWS = '1'
+      p.env.CLOUDFLARE_ACCOUNT_ID = 'own-account'
+      await p.config(cloudflareProvider())
+      let h = await host(p)
+      // The variable names an account, not a key, so it doesn't block the vault.
+      expect(await h.command(await h.session(), `use ${cloudflare}`)).toContain(
+        'now uses the vault',
+      )
+      expect((await p.auth())[cloudflare]).toEqual({
+        type: 'api',
+        key: placeholderOf(cloudflare),
+      })
+      await stopAll()
+      h = await host(p)
+      expect((await h.turn(cloudflare)).error).toBeUndefined()
+      expect(turns().map((r) => [r.path, r.headers.authorization])).toEqual([
+        [chat(firstAccount), 'Bearer vault-key-1'],
+      ])
+      await stopAll()
+      mock.requests.length = 0
+      const reads = (await gets(p)).length
+      delete p.env.CLOUDFLARE_ACCOUNT_ID
+      await p.setAuth({
+        [cloudflare]: {
+          type: 'api',
+          key: 'user-own-key',
+          metadata: { accountId: 'own-account' },
+        },
+      })
+      h = await host(p)
+      expect((await h.turn(cloudflare)).error).toBeUndefined()
+      expect(turns().map((r) => [r.path, r.headers.authorization])).toEqual([
+        [chat('own-account'), 'Bearer user-own-key'],
+      ])
+      expect((await gets(p)).length).toBe(reads)
       await stopAll()
     },
     timeout,

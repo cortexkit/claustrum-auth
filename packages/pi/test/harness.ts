@@ -440,7 +440,15 @@ export async function mockProvider() {
       response.writeHead(status, { location: '/ok/v1/chat/completions' })
       response.end()
     },
-    client: ok,
+    // A path with an account id; its last part can still ask for a redirect.
+    client(request, response) {
+      const status = /\/redirect\/(\d+)\//u.exec(request.path)?.[1]
+      if (!status) return ok(request, response)
+      response.writeHead(Number(status), {
+        location: `${secondOrigin}/landing/v1/chat/completions`,
+      })
+      response.end()
+    },
     signin(request, response) {
       if (request.path.includes('/messages'))
         sse(response, anthropicStream('signin', false, 'signin-ok'))

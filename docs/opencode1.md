@@ -15,6 +15,8 @@ key.
   for that provider: no stored login, none of the provider's environment
   variables, and no `provider.<provider>.options.apiKey` in your config.
   Otherwise it refuses and tells you what to remove.
+  For `cloudflare-workers-ai` the entry also holds an account id, which
+  OpenCode 1 needs to build that provider's URL (`docs/providers.md`).
 - `/claustrum release <provider>` stops using the vault for `<provider>`. It
   removes the stored entry only if that entry is exactly the plugin's
   placeholder.

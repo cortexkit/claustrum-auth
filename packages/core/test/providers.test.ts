@@ -80,6 +80,11 @@ const vaultRows: {
     expected: () => ({ kind: 'mine', member: 'openrouter' }),
   },
   {
+    credential: 'apikey:cloudflare-workers-ai',
+    providerIds: ['cloudflare-workers-ai'],
+    expected: () => ({ kind: 'mine', member: 'cloudflare-workers-ai' }),
+  },
+  {
     credential: 'apikey:synthetic',
     providerIds: ['synthetic'],
     expected: (host) =>
@@ -175,6 +180,7 @@ test('every live entry maps its fleet ids to a host id on each host it lists', (
     'minimax-coding-plan',
     'ollama-cloud',
     'openrouter',
+    'cloudflare-workers-ai',
     'synthetic',
     'typesafe',
     'meta',
@@ -186,7 +192,15 @@ test('every live entry maps its fleet ids to a host id on each host it lists', (
     'anthropic-platform',
   ])
   for (const entry of supportedProviders) {
-    expect(entry.class).toBe('A')
+    // Only Cloudflare's URL holds an account id the plugin has to fill in.
+    expect(entry.class).toBe(
+      entry.service === 'cloudflare-workers-ai' ? 'B' : 'A',
+    )
+    expect(entry.accountPath).toEqual(
+      entry.service === 'cloudflare-workers-ai'
+        ? ['client', 'v4', 'accounts']
+        : undefined,
+    )
     expect(entry.ids.length).toBeGreaterThan(0)
     for (const origin of entry.origins)
       expect(new URL(origin).protocol).toBe('https:')
@@ -218,6 +232,7 @@ test('every live entry maps its fleet ids to a host id on each host it lists', (
     'kimi-coding': 'kimi-code-plan-global',
     'ollama-cloud': 'ollama-cloud',
     openrouter: 'openrouter',
+    'cloudflare-workers-ai': 'cloudflare-workers-ai',
     synthetic: 'synthetic',
     typesafe: 'typesafe',
     meta: 'meta',
@@ -241,6 +256,7 @@ test('every live entry maps its fleet ids to a host id on each host it lists', (
     fireworks: 'fireworks',
     'kimi-coding': 'kimi-coding',
     openrouter: 'openrouter',
+    'cloudflare-workers-ai': 'cloudflare-workers-ai',
     meta: 'meta',
     xai: 'xai',
     'opencode-go': 'opencode-go',
@@ -275,6 +291,7 @@ test('each shipped origin is the provider API host, and no other host of it is a
     'minimax-coding-plan': ['https://api.minimax.io'],
     'ollama-cloud': ['https://ollama.com'],
     openrouter: ['https://openrouter.ai'],
+    'cloudflare-workers-ai': ['https://api.cloudflare.com'],
     synthetic: ['https://api.synthetic.new'],
     typesafe: ['https://api.typesafe.ai'],
     meta: ['https://api.meta.ai'],
@@ -661,9 +678,13 @@ for (const host of hosts) {
             },
           })
           const allowed = new URL(entry.origins[0] as string)
+          const account = entry.accountPath
+            ? `/${entry.accountPath.join('/')}/account`
+            : ''
+          const path = `${account}/v1/chat/completions`
           expect(
             await (
-              await fetch(new URL('/v1/chat/completions', allowed).href, {
+              await fetch(new URL(path, allowed).href, {
                 headers: bearer,
                 signal,
               })

@@ -2,9 +2,11 @@ import {
   type CatalogTrust,
   ClaustrumAuthError,
   type CoreLimits,
+  cloudflareProvider,
   command,
   type HostFacts,
   isCatalogTrustText,
+  listedAccountIds,
   type MenuConsumer,
   type MenuHub,
   type ProviderEntry,
@@ -29,6 +31,7 @@ import {
   registerOpenCode2AuthMethods,
 } from '@cortexkit/common-auth/opencode2'
 import type { Plugin } from '@opencode/plugin'
+import { seedAccountId } from './account-id.ts'
 import {
   checkOwnedHandshake,
   createHandshakeState,
@@ -38,6 +41,7 @@ import {
   type VaultAttempt,
 } from './adapter.ts'
 import {
+  accountMissingText,
   noAccountText,
   placementText,
   unreachableText,
@@ -215,6 +219,27 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
     const consumer = built.consumers.get(provider)
     if (!consumer || consumer.routingRows().length === 0)
       throw new Error(noAccountText(provider))
+    if (
+      provider === cloudflareProvider &&
+      listedAccountIds(consumer).length === 0
+    )
+      throw new Error(accountMissingText(provider))
+  }
+
+  // The account ids the vault lists for Cloudflare. Without one the host can't
+  // build a request, so nothing later could tell the person why.
+  async function cloudflareAccounts() {
+    const consumer = (await ready()).consumers.get(cloudflareProvider)
+    if (!listedAccountIds(consumer).length)
+      // Asks the vault again and names what is missing.
+      await activate(cloudflareProvider)
+    const listed = listedAccountIds(consumer)
+    if (listed.length) return listed
+    throw new Error(
+      consumer?.routingRows().length
+        ? accountMissingText(cloudflareProvider)
+        : noAccountText(cloudflareProvider),
+    )
   }
 
   try {
@@ -227,6 +252,8 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
       })
       disposers.push(() => added.dispose())
     }
+    if (ids.includes(cloudflareProvider))
+      disposers.push(...(await seedAccountId(ctx, cloudflareAccounts)))
     const registration = await ctx.command.transform((editor) => {
       editor.add({
         name: command.slice(1),

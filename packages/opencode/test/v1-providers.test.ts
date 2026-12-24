@@ -64,7 +64,9 @@ test.each(
         const google = entry.placement === 'x-goog-api-key'
         const endpoint = google
           ? '/v1beta/models/m:streamGenerateContent'
-          : '/v1/chat/completions'
+          : entry.accountPath
+            ? `/${entry.accountPath.join('/')}/seed/ai/v1/chat/completions`
+            : '/v1/chat/completions'
         const owned: Record<string, string> = google
           ? { 'x-goog-api-key': placeholder }
           : { authorization: `Bearer ${placeholder}` }
@@ -76,7 +78,9 @@ test.each(
           auth: google
             ? `secret-${credential}-1`
             : `Bearer secret-${credential}-1`,
-          url,
+          url: entry.accountPath
+            ? url.replace('seed', encodeURIComponent(`account-${credential}`))
+            : url,
         })
         for (const lookalike of [
           `${origin.protocol}//${origin.hostname}.example`,

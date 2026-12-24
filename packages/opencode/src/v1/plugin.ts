@@ -2,8 +2,11 @@ import {
   type CatalogTrust,
   type CoreLimits,
   type CoreOptions,
+  cloudflareAccountVariable,
+  cloudflareProvider,
   command,
   hasVaultHost,
+  listedAccountIds,
   opencodeEnrollment,
   type ProviderEntry,
   reservedProviders,
@@ -142,6 +145,7 @@ export async function opencode1Hosts(
   const flags = new ReleasedFlags(stateDir)
   const configEnv = new Map<string, readonly string[]>()
   const configApiKey = new Set<string>()
+  const configBaseURL = new Set<string>()
   const latestRefusal = new Map<string, string>()
   let catalogEnv: Promise<Map<string, readonly string[]>> | undefined
   const lookupCatalogEnv = async () => {
@@ -162,7 +166,17 @@ export async function opencode1Hosts(
     } catch {
       catalogEnv = undefined
     }
+    // The catalog lists Cloudflare's account id beside its key variable. It
+    // names an account and is no key, so it never shadows the vault's.
+    if (provider === cloudflareProvider) names.delete(cloudflareAccountVariable)
     return [...names]
+  }
+  const routableRows = (provider: string) => {
+    const consumer = core.consumers.get(provider)
+    return {
+      routable: !!consumer?.routingRows().length,
+      accountId: listedAccountIds(consumer)[0],
+    }
   }
   const context: ActivationContext = {
     auth,
@@ -175,17 +189,19 @@ export async function opencode1Hosts(
         await core.hub.refresh()
       } catch {
         // An unreachable vault leaves the last committed roster in place.
-        const consumer = core.consumers.get(provider)
-        return { vaultOn, routable: !!consumer?.routingRows().length }
+        return { vaultOn, ...routableRows(provider) }
       }
       const unsaved = await unsavedRosterCause(core, provider)
       if (unsaved !== undefined) return { vaultOn, routable: false, unsaved }
-      const consumer = core.consumers.get(provider)
-      return { vaultOn, routable: !!consumer?.routingRows().length }
+      return { vaultOn, ...routableRows(provider) }
     },
     env: () => hostEnvironment(env() as NodeJS.ProcessEnv),
     envNames,
     configApiKey: (provider) => configApiKey.has(provider),
+    accountConfigured: (provider) =>
+      !!hostEnvironment(env() as NodeJS.ProcessEnv)[
+        cloudflareAccountVariable
+      ] || configBaseURL.has(provider),
     platform: options.platform,
   }
 
@@ -282,6 +298,7 @@ export async function opencode1Hosts(
             ),
           )
         if (blockOptions.apiKey !== undefined) configApiKey.add(provider)
+        if (blockOptions.baseURL) configBaseURL.add(provider)
         const consumer = core.consumers.get(provider)
         if (!consumer) continue
         const previous =

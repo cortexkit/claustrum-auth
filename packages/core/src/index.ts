@@ -22,6 +22,11 @@ export {
   isCatalogTrustText,
   sharedCatalogTrust,
 } from './catalog-trust.js'
+export {
+  cloudflareAccountVariable,
+  cloudflareProvider,
+  listedAccountIds,
+} from './cloudflare.js'
 export type { CoreFetch, FetchOptions } from './fetch.js'
 export { createFetch, maxBodyBytes } from './fetch.js'
 export { waitForRosterDiscovery } from './first-roster.js'
