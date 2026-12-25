@@ -3,6 +3,13 @@ import type { streamSimple } from '@earendil-works/pi-ai/compat'
 
 type StreamSimple = typeof streamSimple
 
+/** Pi's registry with nothing registered, for a test that keeps its own record. */
+export const emptyRegistry = {
+  getProvider: () => undefined,
+  getRegisteredProviderConfig: () => undefined,
+  getRegisteredNativeProvider: () => undefined,
+}
+
 /**
  * The part of Pi's registry the extension registers providers through, for
  * tests that call the registered stream themselves. As in Pi, settings and a

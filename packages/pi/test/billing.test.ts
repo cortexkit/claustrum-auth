@@ -21,6 +21,7 @@ import { installRoutingAccessor } from '../../core/test/routing-accessor-fixture
 import { capacityRouting, routing } from '../../core/test/routing-fixtures.ts'
 import { createTestCore } from '../../core/test-entry.ts'
 import { createPiExtension, placeholderKey } from '../src/extension.ts'
+import { emptyRegistry } from './fake-registry.ts'
 import { agentDir } from './harness.ts'
 
 async function turn(
@@ -109,6 +110,7 @@ async function turn(
   } as unknown as ExtensionAPI
   const context = {
     modelRegistry: {
+      ...emptyRegistry,
       getAll: () => [{ provider, id: 'sent-model', api: 'openai-completions' }],
       refresh: async () => {},
     },

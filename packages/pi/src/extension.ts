@@ -62,6 +62,7 @@ import {
   type ExtensionAPI,
   type ExtensionContext,
   getAgentDir,
+  type ProviderConfig,
 } from '@earendil-works/pi-coding-agent'
 import { FlagStore } from './flags.js'
 import {
@@ -115,7 +116,8 @@ type Authority = 'host' | 'vault' | 'local' | 'unreadable'
 interface Served {
   provider: string
   entry: ProviderEntry
-  // Every api served while the vault owns the provider, the main one first.
+  // Every api served while the vault owns the provider, the main one first,
+  // counted anew when the models change.
   apis: readonly [ServedApi, ...ServedApi[]]
   placeholder: string
   slot: PiSlot
@@ -124,11 +126,15 @@ interface Served {
   registered?: 'available' | 'owned'
   // An absent override leaves Pi's own catalog in place.
   registeredModels?: string
-  // The provider's models as Pi composed them while it was not owned.
-  models: Model<Api>[]
-  // The provider as Pi composed it while it was not owned, for one that needs
-  // a whole provider registered (`#ownedProvider`).
+  // The models Pi has for the provider without the owned form, as last read.
+  models: readonly Model<Api>[]
+  // The provider as Pi composed it without the owned form. Its `getModels()`
+  // follows Pi's built-in catalog while that form is registered, but its
+  // models.json entry stays as it was.
   composed?: Provider
+  // What Pi keeps of the owned form. Another value there means that another
+  // extension registered the provider since.
+  registration?: Registration
   // The whole provider registered while the vault does not own it, with the
   // model list's trust check in front of every api (`#registerChecked`).
   checked?: Provider
@@ -136,6 +142,24 @@ interface Served {
   lastEnter?: 'entered' | 'failed' | 'incomplete'
   lastExit?: 'cleared' | 'nothing-to-do'
 }
+
+type Registration = Provider | ProviderConfig
+
+// `/reload` starts the extension anew while Pi keeps the owned form of the
+// previous run registered. That form's stream carries the provider Pi composed
+// without it, so the new run doesn't take the filtered list for Pi's own.
+const composedKey = Symbol.for('cortexkit.claustrum-auth.pi-composed')
+
+const composedOf = (registration: Registration | undefined) =>
+  (registration?.streamSimple as { [composedKey]?: Provider } | undefined)?.[
+    composedKey
+  ]
+
+const modelSet = (models: readonly unknown[]) =>
+  models
+    .map((model) => JSON.stringify(model))
+    .sort()
+    .join('\n')
 
 /** The api_key Pi keeps in a provider's slot while the vault serves it. */
 export const placeholderKey = (provider: string) =>
@@ -345,18 +369,8 @@ class PiRuntime {
   }
 
   #register(served: Served, form: 'available' | 'owned') {
-    if (form === 'owned' && served.registered !== 'owned') {
-      // Read the composed models while the available form (or nothing) is
-      // registered; the owned form replaces them. A provider the plugin adds
-      // itself has none before its first registration and keeps the models
-      // it was added with.
-      const composed = startupSync('pi-models', () =>
-        this.#ctx.modelRegistry.getAll(),
-      ).filter((model) => model.provider === served.provider)
-      if (composed.length || !served.entry.mirror) served.models = composed
-      if (served.provider === cloudflareProvider || served.apis.length > 1)
-        served.composed = this.#ctx.modelRegistry.getProvider(served.provider)
-    }
+    if (form === 'owned' && served.registered !== 'owned')
+      this.#readComposed(served)
     // Pi merges a re-registration over the previous one and keeps any field it
     // omits, so registering without `models` would keep the owned list. Only
     // removing the registration first brings back Pi's built-in and models.json
@@ -366,7 +380,9 @@ class PiRuntime {
         this.#pi.unregisterProvider(served.provider),
       )
     const mirror = served.entry.mirror
-    const composed = form === 'owned' ? served.composed : undefined
+    const whole =
+      served.provider === cloudflareProvider || served.apis.length > 1
+    const composed = form === 'owned' && whole ? served.composed : undefined
     const [api] = served.apis
     const models =
       mirror || form === 'owned'
@@ -390,8 +406,11 @@ class PiRuntime {
       }
       this.#pi.registerProvider(served.provider, {
         api,
-        streamSimple: (model, context, options) =>
-          this.stream(served, model, context, options),
+        streamSimple:
+          form === 'owned'
+            ? this.#ownedStream(served)
+            : (model, context, options) =>
+                this.stream(served, model, context, options),
         // Pi has no catalog entry for a mirrored provider, so even its
         // available form brings the name, base URL and models.
         ...(mirror
@@ -404,12 +423,84 @@ class PiRuntime {
       })
       if (checkAll) this.#registerChecked(served)
     })
-    const modelSet = models
-      ?.map((model) => JSON.stringify(model))
-      .sort()
-      .join('\n')
     served.registered = form
-    served.registeredModels = modelSet
+    served.registeredModels = models && modelSet(models)
+    if (form === 'owned')
+      served.registration = this.#registration(served.provider)
+  }
+
+  #registration(provider: string): Registration | undefined {
+    const registry = this.#ctx.modelRegistry
+    return (
+      registry.getRegisteredNativeProvider(provider) ??
+      registry.getRegisteredProviderConfig(provider)
+    )
+  }
+
+  // Reads the models while the available form (or nothing) is registered; the
+  // owned form replaces them. A provider the plugin adds itself has none before
+  // its first registration and keeps the models it was added with.
+  #readComposed(served: Served) {
+    const { provider } = served
+    const { mirror } = served.entry
+    const registry = this.#ctx.modelRegistry
+    const previous = mirror
+      ? undefined
+      : composedOf(this.#registration(provider))
+    served.composed = previous ?? registry.getProvider(provider)
+    const models =
+      previous?.getModels() ??
+      startupSync('pi-models', () => registry.getAll()).filter(
+        (model) => model.provider === provider,
+      )
+    if (models.length || !mirror) this.#setModels(served, models)
+  }
+
+  #setModels(served: Served, models: readonly Model<Api>[]) {
+    served.models = models
+    const [api, ...more] = servedApis(served.entry, models)
+    if (api) served.apis = [api, ...more]
+  }
+
+  // Pi learns models while it runs: a refresh can load a newer catalog into a
+  // built-in provider. An owned form holds a copy of the list, so it is
+  // registered again when that list has changed. Returns whether any was.
+  #followModels() {
+    return this.queue.run(async () => {
+      let changed = false
+      // A provider that another extension registered since is left alone. The
+      // plugin's own additions (`mirror`) aren't copies of a list Pi updates.
+      for (const served of this.served.values())
+        if (
+          served.registered === 'owned' &&
+          !served.entry.mirror &&
+          this.#registration(served.provider) === served.registration &&
+          this.#follow(served)
+        )
+          changed = true
+      return changed
+    })
+  }
+
+  #follow(served: Served) {
+    const { entry, models, apis, composed } = served
+    try {
+      const listed = composed?.getModels() ?? []
+      const listedApis = servedApis(entry, listed)
+      // With nothing left to serve there is no owned form to register.
+      if (!listedApis.length) return false
+      const changed =
+        modelSet(ownedModels(listed, listedApis)) !== served.registeredModels
+      this.#setModels(served, listed)
+      if (changed) this.#register(served, 'owned')
+      return changed
+    } catch {
+      // Pi checks settings before it changes anything, so the last registration
+      // is still in place. The next check tries again.
+      served.models = models
+      served.apis = apis
+      return false
+    }
   }
 
   // Registers what Pi composed from the plugin's settings again as a whole
@@ -475,8 +566,7 @@ class PiRuntime {
     const offered = <T extends { api: Api }>(models: readonly T[]) =>
       models.filter((model) => apis.some((api) => api === model.api))
     const models = offered(served.models)
-    const stream: Provider['streamSimple'] = (model, context, options) =>
-      this.stream(served, model, context, options)
+    const stream = this.#ownedStream(served)
     // A key given to Pi for one run (`--api-key`) wins over the placeholder and
     // makes models.json models on other apis usable. Pi hands those to pi-ai
     // itself, so under the trust check they come here and get handed on after.
@@ -485,6 +575,18 @@ class PiRuntime {
       enabled && !apis.some((api) => api === model.api)
         ? getApiProvider(model.api)
         : undefined
+    const streamSimple: Provider['streamSimple'] = (
+      model,
+      context,
+      options,
+    ) => {
+      const api = unserved(model)
+      return api
+        ? this.#trusted(model, options, (checked) =>
+            api.streamSimple(model, context, checked),
+          )
+        : stream(model, context, options)
+    }
     return {
       id: served.provider,
       name: composed.name,
@@ -520,15 +622,20 @@ class PiRuntime {
             )
           : stream(model, context, options as SimpleStreamOptions)
       },
-      streamSimple: (model, context, options) => {
-        const api = unserved(model)
-        return api
-          ? this.#trusted(model, options, (checked) =>
-              api.streamSimple(model, context, checked),
-            )
-          : stream(model, context, options)
-      },
+      streamSimple: Object.assign(streamSimple, {
+        [composedKey]: served.composed,
+      }),
+      // Pi refreshes a provider's catalog only through the provider registered
+      // for it. Without these two it would never load a newer list.
+      refreshModelsAuth: composed.refreshModelsAuth,
+      refreshModels: composed.refreshModels,
     }
+  }
+
+  #ownedStream(served: Served) {
+    const stream: Provider['streamSimple'] = (model, context, options) =>
+      this.stream(served, model, context, options)
+    return Object.assign(stream, { [composedKey]: served.composed })
   }
 
   stream(
@@ -727,6 +834,7 @@ class PiRuntime {
           if (result.modelsChanged) modelsChanged = true
         }
       }
+      if (await this.#followModels()) modelsChanged = true
     } finally {
       try {
         if (

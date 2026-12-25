@@ -11,6 +11,7 @@ import { harness, row } from '../../core/test/fakes.ts'
 import { fakeTimers } from '../../core/test/first-roster-fixture.ts'
 import { createTestCore } from '../../core/test-entry.ts'
 import { createPiExtension } from '../src/extension.ts'
+import { emptyRegistry } from './fake-registry.ts'
 import {
   type AgentOptions,
   agentDir,
@@ -75,6 +76,7 @@ async function waitingPi(
   } as unknown as ExtensionAPI
   const ctx = {
     modelRegistry: {
+      ...emptyRegistry,
       getAll: () => [{ provider, id: 'm', api: 'openai-completions' }],
       refresh: () => options.registry ?? Promise.resolve(),
     },

@@ -21,6 +21,7 @@ import { createPiExtension, placeholderKey } from '../src/extension.ts'
 import { FlagStore } from '../src/flags.ts'
 import extension from '../src/index.ts'
 import { bearerApi, ownedModels, servedApis } from '../src/models.ts'
+import { emptyRegistry } from './fake-registry.ts'
 import { agentDir, scratch, until } from './harness.ts'
 import { waitForPlaceholder } from './scenario.ts'
 
@@ -356,6 +357,7 @@ async function servedTurn(options: {
   } as unknown as ExtensionAPI
   const context = {
     modelRegistry: {
+      ...emptyRegistry,
       getAll: () => [
         { provider: servedProvider, id: 'm', api: 'openai-completions' },
       ],

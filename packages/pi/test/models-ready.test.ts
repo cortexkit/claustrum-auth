@@ -9,6 +9,7 @@ import { fakeFirstRosterClock } from '../../core/test/first-roster-fixture.ts'
 import { installVaultHost } from '../../core/test/host.ts'
 import { createTestCore } from '../../core/test-entry.ts'
 import { createPiExtension } from '../src/extension.ts'
+import { emptyRegistry } from './fake-registry.ts'
 import { agentDir, until } from './harness.ts'
 import { waitForPlaceholder } from './scenario.ts'
 
@@ -59,6 +60,7 @@ async function modelsPi(
   } as unknown as ExtensionAPI
   const ctx = {
     modelRegistry: {
+      ...emptyRegistry,
       getAll: () => [{ provider, id: 'm', api: 'openai-completions' }],
       async refresh({ allowNetwork }: { allowNetwork?: boolean } = {}) {
         const refresh = `refresh (allowNetwork: ${allowNetwork})`
