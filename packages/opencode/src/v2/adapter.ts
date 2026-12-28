@@ -1028,6 +1028,7 @@ export function createVaultAdapter(
             options.entry.service,
             status,
             balance?.text,
+            balance?.providerCode,
           )
       }
       return limit

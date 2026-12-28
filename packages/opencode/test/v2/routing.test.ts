@@ -13,9 +13,10 @@ import {
 } from '../../../core/test/model-retired-fixture.ts'
 import { installRoutingAccessor } from '../../../core/test/routing-accessor-fixture.ts'
 import {
+  balanceRefusal,
   billingAdmissionId,
   capacityRouting,
-  emptyCredits,
+  emptyBalance,
   paidKeyChoice,
   routing,
 } from '../../../core/test/routing-fixtures.ts'
@@ -230,15 +231,17 @@ test.each([
   'refused',
   'hold',
   'unmarked',
-  'deepseek',
+  'bare 402',
+  'openrouter',
   'title',
   'legacy',
   'wait cap',
 ] as const)('routing OC2 billing continuation: %s', async (scenario) => {
   let now = backoffNow
   const clock = routingClock()
-  const service = scenario === 'deepseek' ? 'deepseek' : 'openrouter'
+  const service = scenario === 'openrouter' ? 'openrouter' : 'deepseek'
   const capable = scenario !== 'legacy'
+  const proved = scenario !== 'bare 402' && scenario !== 'openrouter'
   const success = scenario === 'legacy' || scenario === 'selected'
   const chain = scenario === 'two empty keys'
   const host = await installedRouting(
@@ -271,10 +274,7 @@ test.each([
   }, capable)
   const answer = await host.send()
   now += 10
-  const firstRefusal =
-    service === 'deepseek'
-      ? new Response('first provider refusal', { status: 402 })
-      : emptyCredits('first provider refusal')
+  const firstRefusal = balanceRefusal(scenario, 'first provider refusal')
   const firstBody = await firstRefusal.clone().text()
   expect(await (await answer(firstRefusal)).text()).toBe(firstBody)
   const decision = await host.retry(2, !success)
@@ -285,7 +285,7 @@ test.each([
     if (chain) {
       expect(
         await (
-          await answerSecond(emptyCredits('second provider refusal'))
+          await answerSecond(emptyBalance('second provider refusal'))
         ).text(),
       ).toBe(firstBody)
       expect(await host.retry(3)).toEqual({ retry: false })
@@ -300,19 +300,21 @@ test.each([
   const second = calls[1]?.request
   const bills = reports.filter((report) => report.kind === 'billing')
   expect(bills.map((bill) => [bill.status, bill.billing_exhausted])).toEqual([
-    [402, capable && service === 'openrouter' ? true : undefined],
+    [402, capable && proved ? true : undefined],
     ...(success ? [[200, undefined]] : chain ? [[402, true]] : []),
   ])
   expect(new Set(bills.map((bill) => bill.attempt_id)).size).toBe(bills.length)
   expect(first?.account_continue_billing).toBe(
     capable && scenario !== 'title' ? true : undefined,
   )
-  if (['unmarked', 'deepseek', 'title', 'legacy'].includes(scenario)) {
+  if (
+    ['unmarked', 'bare 402', 'openrouter', 'title', 'legacy'].includes(scenario)
+  ) {
     expect(calls).toHaveLength(capable ? 1 : 2)
     expect(second?.mode).toBeUndefined()
     expect(
       reports.filter((report) => report.outcome === 'credential_refused'),
-    ).toHaveLength(1)
+    ).toHaveLength(proved ? 1 : 0)
   } else {
     expect(calls).toHaveLength(chain ? 3 : 2)
     expect(second).toEqual({
@@ -336,7 +338,7 @@ test.each([
         account: 'a',
         credential_id: 'a',
         status: 402,
-        provider_code: 'openrouter_credits',
+        provider_code: 'billing_exhausted',
         started_at_ms: backoffNow,
         observed_at_ms: backoffNow + 10,
         uncharged: true,
@@ -377,12 +379,12 @@ test.each([
 
 test('routing OC2 billing continuation proof cannot outlive an interrupted request', async () => {
   const { calls } = routing(async () => paidKeyChoice('a', 'a'), true)
-  const host = await installedRouting('openrouter')
+  const host = await installedRouting('deepseek')
   const controller = new AbortController()
   await (
     await (
       await host.send(controller.signal)
-    )(emptyCredits('interrupted'))
+    )(emptyBalance('interrupted'))
   ).text()
   controller.abort()
   expect(await host.retry(2)).toEqual({ retry: false })
@@ -400,7 +402,7 @@ test('routing OC2 billing continuation proof cannot outlive an interrupted reque
 })
 
 test('routing OC2 keeps a pending paid choice while other sessions choose', async () => {
-  const { adapter, send } = await world('openrouter')
+  const { adapter, send } = await world('deepseek')
   const { calls } = routing(
     async (_call, request) =>
       request.mode === 'continue'
@@ -409,7 +411,7 @@ test('routing OC2 keeps a pending paid choice while other sessions choose', asyn
     true,
   )
   const first = await send()
-  const response = emptyCredits('first refusal')
+  const response = emptyBalance('first refusal')
   const limit = await adapter.limitFromResponse?.({
     status: response.status,
     headers: response.headers,

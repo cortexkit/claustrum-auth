@@ -19,9 +19,10 @@ import { installVaultHost } from '../../core/test/host.ts'
 import { serviceReply, serviceUsage } from '../../core/test/opencode-service.ts'
 import { installRoutingAccessor } from '../../core/test/routing-accessor-fixture.ts'
 import {
+  balanceRefusal,
   billingAdmissionId,
   capacityRouting,
-  emptyCredits,
+  emptyBalance,
   paidKeyChoice,
   routing,
 } from '../../core/test/routing-fixtures.ts'
@@ -342,11 +343,12 @@ test.each([
   'refused',
   'hold',
   'unmarked',
-  'deepseek',
+  'bare 402',
+  'openrouter',
   'side request',
   'legacy',
 ] as const)('Pi billing continuation: %s', async (scenario) => {
-  const service = scenario === 'deepseek' ? 'deepseek' : 'openrouter'
+  const service = scenario === 'openrouter' ? 'openrouter' : 'deepseek'
   const credential = `apikey:${service}`
   const capable = scenario !== 'legacy'
   const { calls, reports } = routing(async (call) => {
@@ -363,7 +365,10 @@ test.each([
       : selection
   }, capable)
   let sends = 0
-  const message = 'provider says the first balance ran out'
+  const proved = scenario !== 'bare 402' && scenario !== 'openrouter'
+  const message = proved
+    ? 'Insufficient Balance'
+    : 'provider says the first balance ran out'
   const success = scenario === 'selected' || scenario === 'legacy'
   const chain = scenario === 'two empty keys'
   await turn(service, false, 402, false, undefined, undefined, {
@@ -371,10 +376,8 @@ test.each([
       sends++
     },
     failedReplies: [
-      service === 'deepseek'
-        ? Response.json({ error: { message } }, { status: 402 })
-        : emptyCredits(message),
-      ...(chain ? [emptyCredits('second balance ran out')] : []),
+      balanceRefusal(scenario, message),
+      ...(chain ? [emptyBalance('second balance ran out')] : []),
     ],
     providerRefusal: success ? undefined : { message, sends: chain ? 2 : 1 },
     cacheRetention: scenario === 'side request' ? 'none' : 'short',
@@ -384,19 +387,23 @@ test.each([
   const continued = calls[1]?.request
   const bills = reports.filter((report) => report.kind === 'billing')
   expect(bills.map((bill) => [bill.status, bill.billing_exhausted])).toEqual([
-    [402, capable && service === 'openrouter' ? true : undefined],
+    [402, capable && proved ? true : undefined],
     ...(success ? [[200, undefined]] : chain ? [[402, true]] : []),
   ])
   expect(new Set(bills.map((bill) => bill.attempt_id)).size).toBe(bills.length)
   expect(selected?.account_continue_billing).toBe(
     capable && scenario !== 'side request' ? true : undefined,
   )
-  if (['unmarked', 'deepseek', 'side request', 'legacy'].includes(scenario)) {
+  if (
+    ['unmarked', 'bare 402', 'openrouter', 'side request', 'legacy'].includes(
+      scenario,
+    )
+  ) {
     expect(calls).toHaveLength(capable ? 1 : 2)
     expect(continued?.mode).toBeUndefined()
     expect(
       reports.filter((report) => report.outcome === 'credential_refused'),
-    ).toHaveLength(1)
+    ).toHaveLength(proved ? 1 : 0)
   } else {
     expect(calls).toHaveLength(chain ? 3 : 2)
     expect(continued).toMatchObject({
@@ -416,7 +423,7 @@ test.each([
         account: 'account-1',
         credential_id: credential,
         status: 402,
-        provider_code: 'openrouter_credits',
+        provider_code: 'billing_exhausted',
         started_at_ms: expect.any(Number),
         observed_at_ms: expect.any(Number),
         uncharged: true,

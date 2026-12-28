@@ -291,11 +291,18 @@ export function reportRoutedBalance(
   service: string,
   status: number,
   body?: string,
+  provedCode?: string,
 ): void {
   if (!key || !sessionId || status !== 402) return
   if (!isBalanceFailure(service, body)) return
-  const providerCode =
-    service === 'openrouter' ? 'openrouter_credits' : 'http_402'
+  // A runner that continues on proof takes this report as an empty key, so it
+  // only gets proved ones. Older runners keep the wider rule.
+  const providerCode = key.billingContinuationCapable
+    ? provedCode
+    : service === 'openrouter'
+      ? 'openrouter_credits'
+      : 'http_402'
+  if (!providerCode) return
   reportRouting({
     sessionId,
     accountId: key.accountId,

@@ -11,32 +11,46 @@ export function hasBalanceRule(service: string | undefined) {
 
 export function isBalanceFailure(service: string | undefined, body?: string) {
   if (service === 'deepseek') return true
-  return billingExhaustionCode(service, 402, body) !== undefined
+  if (service !== 'openrouter') return false
+  const metadata = member(errorOf(body), 'metadata')
+  return (
+    member(metadata, 'limit_source') === 'openrouter_credits' &&
+    member(metadata, 'reason') !== 'weight_exceeds_budget'
+  )
 }
 
-/** A continuation needs a provider code proving that this attempt was not charged. */
+function member(value: unknown, name: string): unknown {
+  return typeof value === 'object' && value !== null
+    ? Reflect.get(value, name)
+    : undefined
+}
+
+function errorOf(body: string | undefined): unknown {
+  try {
+    return member(JSON.parse(body ?? ''), 'error')
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The code for a refusal that proves two things: this attempt was not charged,
+ * and the key's balance is empty. A continuation on another key needs both.
+ * OpenRouter's credits refusal doesn't qualify: it can also mean that this one
+ * request costs more than what is left.
+ */
 export function billingExhaustionCode(
   service: string | undefined,
   status: number,
   body?: string,
-): string | undefined {
-  if (status !== 402 || service !== 'openrouter') return undefined
-  try {
-    const value: unknown = JSON.parse(body ?? '')
-    if (typeof value !== 'object' || value === null || !('error' in value))
-      return undefined
-    const error = value.error
-    if (typeof error !== 'object' || error === null || !('metadata' in error))
-      return undefined
-    const metadata = error.metadata
-    if (
-      typeof metadata === 'object' &&
-      metadata !== null &&
-      'limit_source' in metadata &&
-      metadata.limit_source === 'openrouter_credits' &&
-      (!('reason' in metadata) || metadata.reason !== 'weight_exceeds_budget')
-    )
-      return metadata.limit_source
-  } catch {}
-  return undefined
+): 'billing_exhausted' | undefined {
+  if (service !== 'deepseek' || status !== 402) return undefined
+  // DeepSeek's `type` and `code` are generic here and only the fixed message
+  // names the cause, so compare all of it.
+  // https://github.com/router-for-me/CLIProxyAPI/issues/4853 has the reply.
+  const error = errorOf(body)
+  return member(error, 'type') === 'unknown_error' &&
+    member(error, 'message') === 'Insufficient Balance'
+    ? 'billing_exhausted'
+    : undefined
 }
