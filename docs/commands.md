@@ -54,6 +54,8 @@ for five minutes unless the provider sends `Retry-After`. After the mark
 expires, a request can try that account again without a restart. Key spending
 caps, in-flight budgets and other unconfirmed 402s do not move the request to
 another account. Only 401 is reported to the vault.
+When Thalamus supports continuing paid admissions, [a balance retry requires
+proof and a replacement chosen by routing](troubleshooting.md#a-provider-reports-insufficient-balance).
 
 Balance and rate-limit marks are saved in the host's local vault roster and
 shared by processes using that same roster. They survive plugin reloads and

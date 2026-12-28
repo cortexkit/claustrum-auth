@@ -11,23 +11,32 @@ export function hasBalanceRule(service: string | undefined) {
 
 export function isBalanceFailure(service: string | undefined, body?: string) {
   if (service === 'deepseek') return true
-  if (service !== 'openrouter') return false
+  return billingExhaustionCode(service, 402, body) !== undefined
+}
+
+/** A continuation needs a provider code proving that this attempt was not charged. */
+export function billingExhaustionCode(
+  service: string | undefined,
+  status: number,
+  body?: string,
+): string | undefined {
+  if (status !== 402 || service !== 'openrouter') return undefined
   try {
     const value: unknown = JSON.parse(body ?? '')
     if (typeof value !== 'object' || value === null || !('error' in value))
-      return false
+      return undefined
     const error = value.error
     if (typeof error !== 'object' || error === null || !('metadata' in error))
-      return false
+      return undefined
     const metadata = error.metadata
-    return (
+    if (
       typeof metadata === 'object' &&
       metadata !== null &&
       'limit_source' in metadata &&
       metadata.limit_source === 'openrouter_credits' &&
       (!('reason' in metadata) || metadata.reason !== 'weight_exceeds_budget')
     )
-  } catch {
-    return false
-  }
+      return metadata.limit_source
+  } catch {}
+  return undefined
 }

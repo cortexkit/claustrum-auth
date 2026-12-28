@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto'
 import type { VaultRosterFile } from '@cortexkit/common-auth/claustrum'
 import { resolveRetryAfter } from '@cortexkit/common-auth/limits'
 import {
+  type AskRoutingInput,
   askRoutingUntilCapacity,
+  canContinueBilling,
   reportRouting,
 } from '@cortexkit/common-auth/routing-accessor'
 import { isBalanceFailure } from './balance.js'
@@ -40,15 +42,63 @@ export interface RoutedKey {
   credentialId: string
   requestId: string
   admissionId?: string
+  billingContinuationCapable: boolean
+  continueBilling?: true
 }
 
-export const retryRosterChoice = Symbol('retry-roster-choice')
+export interface BillingContinuation {
+  after: string
+  exhausted: Extract<
+    NonNullable<AskRoutingInput['exhausted']>,
+    { limitWindow: 'billing_exhausted' }
+  >
+}
 
-function paidCandidates(
-  roster: VaultRosterFile['rows'],
-  routes: ReturnType<ServingConsumer['routingRows']>,
+export function proveBillingExhaustion(
+  key: RoutedKey | undefined,
+  step: 'main' | undefined,
+  startedAtMs: number | undefined,
+  observedAtMs: number,
+  status: number,
+  providerCode: string | undefined,
+  attemptId: string | undefined,
+): BillingContinuation | undefined {
+  if (
+    !key?.billingContinuationCapable ||
+    !key.continueBilling ||
+    !key.admissionId ||
+    !attemptId ||
+    !providerCode ||
+    step !== 'main' ||
+    startedAtMs === undefined
+  )
+    return undefined
+  return {
+    after: key.requestId,
+    exhausted: {
+      limitWindow: 'billing_exhausted',
+      admissionId: key.admissionId,
+      attemptId,
+      accountId: key.accountId,
+      credentialId: key.credentialId,
+      status,
+      providerCode,
+      startedAtMs,
+      observedAtMs,
+      uncharged: true,
+      beforeOutput: true,
+    },
+  }
+}
+
+function routingCandidates(
+  consumer: ServingConsumer,
   excluded: ReadonlySet<string>,
+  routes = consumer.routingRows(),
+  roster: VaultRosterFile['rows'] = consumer.snapshot?.()?.rows ?? [],
 ) {
+  // routingRows applies the user's on/off switches. Snapshot supplies vault
+  // identities, never the plugin's synthetic route id or a key version.
   const enabled = new Set(routes.map((row) => row.id))
   return roster
     .filter(
@@ -64,7 +114,47 @@ function paidCandidates(
     }))
 }
 
-const candidateSet = (candidates: ReturnType<typeof paidCandidates>) =>
+export async function continueRoutedKey(
+  consumer: ServingConsumer,
+  provider: string,
+  modelId: string,
+  sessionId: string,
+  excluded: ReadonlySet<string>,
+  continuation: BillingContinuation,
+  signal?: AbortSignal,
+): Promise<RoutedKey | undefined> {
+  const currentCandidates = () => routingCandidates(consumer, excluded)
+  const mode = 'continue'
+  const answer = await askRoutingUntilCapacity(
+    {
+      sessionId,
+      provider: routingProviderName(provider),
+      modelId,
+      mode,
+      refusals: true,
+      step: 'main',
+      candidates: currentCandidates(),
+      requestId: randomUUID(),
+      ...continuation,
+    },
+    { signal, currentCandidates },
+  )
+  // A continuation is permission to send on the replacement key now, or no
+  // permission at all. In particular a hold cannot become a fresh admission.
+  if (!answer || 'refused' in answer || answer.hold || !answer.requestId)
+    return undefined
+  return {
+    ...answer.candidate,
+    requestId: answer.requestId,
+    admissionId: continuation.exhausted.admissionId,
+    billingContinuationCapable: true,
+    continueBilling: answer.continueBilling,
+  }
+}
+
+export const retryRosterChoice = Symbol('retry-roster-choice')
+
+const candidateSet = (candidates: ReturnType<typeof routingCandidates>) =>
   JSON.stringify(
     candidates
       .map(({ accountId, credentialId }) =>
@@ -93,13 +183,12 @@ export async function selectRoutedKey(
   // routing has not adopted those vault logins yet.
   if (roster.find((row) => row.routeId === next)?.credentialType === 'oauth')
     return undefined
-  // routingRows applies the user's on/off switches. Snapshot supplies vault
-  // identities, never the plugin's synthetic route id or a key version.
-  const candidates = paidCandidates(roster, routes, excluded)
+  const candidates = routingCandidates(consumer, excluded, routes, roster)
   if (!candidates.length && snapshot?.saved && (await choice?.retry(signal)))
     return retryRosterChoice
   if (!sessionId) throw new ClaustrumAuthError('routing-no-answer')
   const requestId = randomUUID()
+  const billingContinuationCapable = canContinueBilling(sessionId)
   const answer = await askRoutingUntilCapacity(
     {
       sessionId,
@@ -108,6 +197,7 @@ export async function selectRoutedKey(
       candidates,
       requestId,
       step,
+      continueBilling: step === 'main',
     },
     { signal },
   )
@@ -122,13 +212,8 @@ export async function selectRoutedKey(
       signal?.throwIfAborted()
       if (
         listed &&
-        candidateSet(
-          paidCandidates(
-            consumer.snapshot?.()?.rows ?? [],
-            consumer.routingRows(),
-            excluded,
-          ),
-        ) !== candidateSet(candidates)
+        candidateSet(routingCandidates(consumer, excluded)) !==
+          candidateSet(candidates)
       )
         return retryRosterChoice
     }
@@ -148,6 +233,8 @@ export async function selectRoutedKey(
   return {
     ...answer.candidate,
     requestId,
+    billingContinuationCapable,
+    continueBilling: answer.continueBilling,
     ...(answer.admissionId === undefined
       ? {}
       : { admissionId: answer.admissionId }),
@@ -231,17 +318,16 @@ export function checkRoutedModelRetired(
   return true
 }
 
-export async function reportRoutedBalance(
+export function reportRoutedBalance(
   key: RoutedKey | undefined,
   sessionId: string | undefined,
   startedAtMs: number | undefined,
   service: string,
   status: number,
-  body: () => Promise<string>,
-): Promise<void> {
+  body?: string,
+): void {
   if (!key || !sessionId || status !== 402) return
-  const text = await body().catch(() => '')
-  if (!isBalanceFailure(service, text)) return
+  if (!isBalanceFailure(service, body)) return
   const providerCode =
     service === 'openrouter' ? 'openrouter_credits' : 'http_402'
   reportRouting({
