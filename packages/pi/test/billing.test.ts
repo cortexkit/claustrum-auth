@@ -18,14 +18,25 @@ import { vaultRowFor } from '../../core/test/fakes.ts'
 import { installVaultHost } from '../../core/test/host.ts'
 import { serviceReply, serviceUsage } from '../../core/test/opencode-service.ts'
 import { installRoutingAccessor } from '../../core/test/routing-accessor-fixture.ts'
-import { capacityRouting, routing } from '../../core/test/routing-fixtures.ts'
+import {
+  billingAdmissionId,
+  capacityRouting,
+  emptyCredits,
+  paidKeyChoice,
+  routing,
+} from '../../core/test/routing-fixtures.ts'
 import { createTestCore } from '../../core/test-entry.ts'
 import { createPiExtension, placeholderKey } from '../src/extension.ts'
 import { emptyRegistry } from './fake-registry.ts'
 import { agentDir } from './harness.ts'
 
 async function turn(
-  provider: 'deepseek' | 'cerebras' | 'opencode-go' | 'fireworks',
+  provider:
+    | 'deepseek'
+    | 'cerebras'
+    | 'opencode-go'
+    | 'fireworks'
+    | 'openrouter',
   ownKey = false,
   retry: false | 402 | 429 = false,
   redirect = false,
@@ -38,6 +49,8 @@ async function turn(
     cacheRetention?: SimpleStreamOptions['cacheRetention']
     onRead?: () => void
     onSend?: () => void
+    failedReplies?: readonly Response[]
+    providerRefusal?: { message: string; sends: number }
     /** Answer as OpenCode's service does, on this pi-ai api. */
     api?: string
   } = {},
@@ -181,9 +194,11 @@ async function turn(
           expect(request.headers.get('authorization')).toBe(
             ownKey
               ? 'Bearer user-key'
-              : `Bearer secret-apikey:${provider}${routingExpectation.second || (retry && sends > 0) ? ':second' : ''}-1`,
+              : `Bearer secret-apikey:${provider}${routingExpectation.second || (retry && requests > 1) ? ':second' : ''}-1`,
           )
-          if (retry && ++sends === 1)
+          const failure = routingExpectation.failedReplies?.[requests - 1]
+          if (failure) return failure
+          if (!routingExpectation.failedReplies && retry && ++sends === 1)
             return new Response('{}', {
               status: retry,
               headers: { 'retry-after': '120' },
@@ -193,7 +208,7 @@ async function turn(
               status: 307,
               headers: { location: `${entry.origins[0]}/v1/redirected` },
             })
-          return chatResponse(provider)
+          return chatResponse(provider === 'openrouter' ? 'cerebras' : provider)
         },
       },
     )
@@ -209,6 +224,14 @@ async function turn(
       expect(message.stopReason).toBe('error')
       expect(message.errorMessage).toContain(routingExpectation.refusal)
       expect(requests).toBe(0)
+      return message
+    }
+    if (routingExpectation.providerRefusal) {
+      expect(message.stopReason).toBe('error')
+      expect(message.errorMessage).toContain(
+        routingExpectation.providerRefusal.message,
+      )
+      expect(requests).toBe(routingExpectation.providerRefusal.sends)
       return message
     }
     expect(
@@ -310,6 +333,124 @@ test('Pi routing selection serves the second vault key rather than roster first'
   await turn('deepseek', false, false, false, undefined, undefined, {
     second: true,
   })
+})
+
+test.each([
+  'selected',
+  'two empty keys',
+  'undefined',
+  'refused',
+  'hold',
+  'unmarked',
+  'deepseek',
+  'side request',
+  'legacy',
+] as const)('Pi billing continuation: %s', async (scenario) => {
+  const service = scenario === 'deepseek' ? 'deepseek' : 'openrouter'
+  const credential = `apikey:${service}`
+  const capable = scenario !== 'legacy'
+  const { calls, reports } = routing(async (call) => {
+    if (call === 1)
+      return scenario === 'unmarked'
+        ? { account_id: 'account-1' }
+        : paidKeyChoice('account-1', credential)
+    if (scenario === 'undefined' || call === 3) return undefined
+    if (scenario === 'refused')
+      return { refused: { code: 'account_selection_final' } }
+    const selection = paidKeyChoice('account-2', `${credential}:second`)
+    return scenario === 'hold'
+      ? { ...selection, hold: { retry_after_ms: 100 } }
+      : selection
+  }, capable)
+  let sends = 0
+  const message = 'provider says the first balance ran out'
+  const success = scenario === 'selected' || scenario === 'legacy'
+  const chain = scenario === 'two empty keys'
+  await turn(service, false, 402, false, undefined, undefined, {
+    onSend: () => {
+      sends++
+    },
+    failedReplies: [
+      service === 'deepseek'
+        ? Response.json({ error: { message } }, { status: 402 })
+        : emptyCredits(message),
+      ...(chain ? [emptyCredits('second balance ran out')] : []),
+    ],
+    providerRefusal: success ? undefined : { message, sends: chain ? 2 : 1 },
+    cacheRetention: scenario === 'side request' ? 'none' : 'short',
+  })
+  expect(sends).toBe(success || chain ? 2 : 1)
+  const selected = calls[0]?.request
+  const continued = calls[1]?.request
+  const bills = reports.filter((report) => report.kind === 'billing')
+  expect(bills.map((bill) => [bill.status, bill.billing_exhausted])).toEqual([
+    [402, capable && service === 'openrouter' ? true : undefined],
+    ...(success ? [[200, undefined]] : chain ? [[402, true]] : []),
+  ])
+  expect(new Set(bills.map((bill) => bill.attempt_id)).size).toBe(bills.length)
+  expect(selected?.account_continue_billing).toBe(
+    capable && scenario !== 'side request' ? true : undefined,
+  )
+  if (['unmarked', 'deepseek', 'side request', 'legacy'].includes(scenario)) {
+    expect(calls).toHaveLength(capable ? 1 : 2)
+    expect(continued?.mode).toBeUndefined()
+    expect(
+      reports.filter((report) => report.outcome === 'credential_refused'),
+    ).toHaveLength(1)
+  } else {
+    expect(calls).toHaveLength(chain ? 3 : 2)
+    expect(continued).toMatchObject({
+      mode: 'continue',
+      step: 'main',
+      refusals: true,
+      after: selected?.request_id,
+      candidates: {
+        accounts: [
+          { account_id: 'account-2', credential_id: `${credential}:second` },
+        ],
+      },
+      exhausted: {
+        limit_window: 'billing_exhausted',
+        admission_id: billingAdmissionId,
+        attempt_id: bills[0]?.attempt_id,
+        account: 'account-1',
+        credential_id: credential,
+        status: 402,
+        provider_code: 'openrouter_credits',
+        started_at_ms: expect.any(Number),
+        observed_at_ms: expect.any(Number),
+        uncharged: true,
+        before_output: true,
+      },
+    })
+    expect(continued?.request_id).not.toBe(selected?.request_id)
+    if (chain)
+      expect(calls[2]?.request).toMatchObject({
+        mode: 'continue',
+        after: continued?.request_id,
+        candidates: { accounts: [] },
+        exhausted: {
+          account: 'account-2',
+          admission_id: billingAdmissionId,
+          attempt_id: bills[1]?.attempt_id,
+        },
+      })
+    expect(
+      reports.filter((report) => report.outcome === 'credential_refused'),
+    ).toEqual([])
+  }
+  expect(reports.filter((report) => report.outcome === 'served')).toEqual(
+    success
+      ? [
+          {
+            ...servedReport(service),
+            account_id: 'account-2',
+            credential_id: `${credential}:second`,
+            request_id: continued?.request_id,
+          },
+        ]
+      : [],
+  )
 })
 
 test('Pi routing marks main asks but omits the step when cache retention is none', async () => {

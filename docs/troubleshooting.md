@@ -265,8 +265,15 @@ Marks and their balance/rate causes survive restarts in the host's local vault
 roster. A successful recovery publishes a clear so delayed older evidence cannot
 restore that mark; a request to the same account joins that clear before sending.
 
-If every attempted account has a confirmed balance 402, the last provider
-response is returned with credentials removed. If no account is left and the
+With a Thalamus runner that supports continuing paid admissions, only a main
+request can continue on another key. Routing must have marked the initial
+selection as eligible to continue, and the OpenRouter credits refusal must
+prove that the attempt was not charged. DeepSeek's status alone is not proof.
+If routing does not choose a replacement that can send now, the request ends
+with the first provider refusal, with credentials removed. The plugin does not
+ask for a fresh admission. Older runners and standalone requests keep the
+existing account retry behavior and return the last provider response when
+every attempted account has a confirmed balance 402. If no account is left and the
 attempts included both a balance 402 and a 429, the plugin returns
 `accounts-rate-limited` with status 429. On OpenCode 1 and Pi, when every eligible
 account has an active balance mark, a fresh request instead returns status 402

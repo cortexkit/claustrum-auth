@@ -1,20 +1,43 @@
 import { installRoutingAccessor } from './routing-accessor-fixture.ts'
 
-export function routing(answer: (call: number) => Promise<unknown>) {
+export function routing(
+  answer: (call: number, request: Record<string, unknown>) => Promise<unknown>,
+  billingContinuation = false,
+) {
   const calls: {
     session: string
     request: Record<string, unknown>
     options: unknown
   }[] = []
-  const reports: unknown[] = []
+  const reports: Record<string, unknown>[] = []
   installRoutingAccessor((session: string) => ({
+    ...(billingContinuation ? { account_continue_billing: true } : {}),
     accountFor: (request: Record<string, unknown>, options: unknown) => {
       calls.push({ session, request, options })
-      return answer(calls.length)
+      return answer(calls.length, request)
     },
-    report: (payload: unknown) => reports.push(payload),
+    report: (payload: Record<string, unknown>) => reports.push(payload),
   }))
   return { calls, reports }
+}
+
+export const billingAdmissionId = 'paid-admission'
+
+export function paidKeyChoice(account_id: string, credential_id: string) {
+  return {
+    account_id,
+    credential_id,
+    admission_id: billingAdmissionId,
+    continued_from: billingAdmissionId,
+    account_continue_billing: true,
+  }
+}
+
+export function emptyCredits(message: string) {
+  return Response.json(
+    { error: { message, metadata: { limit_source: 'openrouter_credits' } } },
+    { status: 402 },
+  )
 }
 
 export function capacityRouting(accountId: string, onFull?: () => void) {

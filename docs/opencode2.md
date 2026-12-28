@@ -81,6 +81,8 @@ an overflowing millisecond deadline uses the default. Other
 402s stay with the user and do not mark the account. xAI WebSocket error
 frames have no confirmed balance rule, so a 402 does not move the request to
 another account there.
+If Thalamus supports continuing paid admissions, an empty API-key balance instead
+follows the [paid admission continuation rules](troubleshooting.md#a-provider-reports-insufficient-balance).
 
 The host's retry moves the turn only before output and only when another
 eligible account exists. When every account is marked, a fresh request tries

@@ -2,13 +2,16 @@ import { randomUUID } from 'node:crypto'
 import {
   type AccountLimits,
   BillingAttempt,
+  type BillingContinuation,
   type CatalogTrust,
   ClaustrumAuthError,
   checkHandshakeOrigin,
   checkRoutedModelRetired,
+  continueRoutedKey,
   hasBalanceRule,
   hasBillingAccessor,
   hasVaultRoutingAccessor,
+  inspectBalanceResponse,
   isBalanceFailure,
   isCatalogTrustRefusal,
   isLocalLimitRefusal,
@@ -18,6 +21,7 @@ import {
   localLimitRetry,
   observeBillingResponse,
   type ProviderEntry,
+  proveBillingExhaustion,
   type RoutedKey,
   redactError,
   redactResponse,
@@ -47,6 +51,7 @@ import {
   type AccountHeadersResult,
   type ChooseAccountResult,
   type EventVerdict,
+  type LimitSignal,
   type OpenCode2AuthAdapter,
   placeholderSecret,
   type RequestKind,
@@ -95,7 +100,14 @@ export interface VaultAttempt {
   billingAttempt?: number
   routed?: RoutedKey
   routingRefusalReported?: boolean
+  billingRefusal?: { limit: LimitSignal; continuation?: BillingContinuation }
+  firstBillingRefusal?: SavedRefusal
   modelRetiredCheckStarted?: boolean
+}
+
+interface SavedRefusal {
+  body: ArrayBuffer
+  init: ResponseInit
 }
 
 /** Identifies a session's socket: the host keeps one per session and kind. */
@@ -340,7 +352,41 @@ export function createVaultAdapter(
   >()
   const placeholder = placeholderSecret(options.provider)
   let billingAttempts: Map<string, number> | undefined
-  const routingChoices = new Map<string, RoutedKey>()
+  const routingChoices = new Map<
+    string,
+    { routed: RoutedKey; firstBillingRefusal?: SavedRefusal }
+  >()
+  // The common-auth OpenCode 2 installer passes the exact limit object from
+  // the failed HTTP attempt to chooseAccount, after onAttemptEnd. Key the proof
+  // by that object so a new request in the same session and kind cannot use it.
+  let billingRefusals = new WeakMap<
+    LimitSignal,
+    {
+      key: string
+      accountId: string
+      modelId: string
+      signal?: AbortSignal
+      data: VaultAttempt
+    }
+  >()
+  const veto = { hostRetry: 'veto' } as const
+  const rememberRoutingChoice = (
+    key: string,
+    routed: RoutedKey,
+    firstBillingRefusal?: SavedRefusal,
+  ) => {
+    routingChoices.set(key, { routed, firstBillingRefusal })
+    if (routingChoices.size > 256) {
+      for (const [oldest, choice] of routingChoices) {
+        // Keep the routed key's admission metadata until accountHeaders uses
+        // the key or common-auth calls dropChoice. Without it a balance refusal
+        // could be mistaken for one that permits a fresh ask.
+        if (choice.routed.billingContinuationCapable) continue
+        routingChoices.delete(oldest)
+        break
+      }
+    }
+  }
   const refuse = (error: unknown) => {
     if (
       error instanceof ClaustrumAuthError &&
@@ -417,10 +463,36 @@ export function createVaultAdapter(
     providerID: options.provider,
     dispose() {
       routingChoices.clear()
+      billingRefusals = new WeakMap()
       billingAttempts?.clear()
+    },
+    dropChoice(input) {
+      const key = socketKey(input.sessionID, input.kind)
+      if (routingChoices.get(key)?.routed.routeId === input.accountId)
+        routingChoices.delete(key)
     },
     async chooseAccount(input) {
       const { signal } = input
+      const key = socketKey(input.sessionID, input.kind)
+      const failed = input.rerouteFrom
+      const billingRefusal = failed && billingRefusals.get(failed.limit)
+      let continuation: BillingContinuation | undefined
+      if (billingRefusal) {
+        if (
+          input.phase !== 'retry' ||
+          key !== billingRefusal.key ||
+          failed?.accountId !== billingRefusal.accountId ||
+          input.modelID !== billingRefusal.modelId
+        )
+          return veto
+        continuation = billingRefusal.data.billingRefusal?.continuation
+        // Consume before any await. The same refusal may be delivered twice,
+        // or a retry can be dropped after the routing wait begins.
+        if (billingRefusal.data.billingRefusal)
+          billingRefusal.data.billingRefusal.continuation = undefined
+        if (!continuation || billingRefusal.signal?.aborted || signal?.aborted)
+          return veto
+      }
       signal?.throwIfAborted()
       // A new request was checked by the plugin's transport hooks before this
       // call. The host's retry hook asks here first, so check it too: choosing
@@ -430,7 +502,8 @@ export function createVaultAdapter(
         try {
           await trust.assertTrusted()
         } catch (error) {
-          if (isCatalogTrustRefusal(error)) return undefined
+          if (isCatalogTrustRefusal(error))
+            return billingRefusal ? veto : undefined
           throw error
         }
       }
@@ -449,6 +522,46 @@ export function createVaultAdapter(
       // refused the same way for every account, before any vault read.
       if (options.entry.class === 'C' || options.entry.class === 'D')
         throw refuse(new ClaustrumAuthError('placement-refused'))
+      if (continuation && billingRefusal) {
+        const wait = new AbortController()
+        const waitSignal = AbortSignal.any([
+          wait.signal,
+          ...(signal ? [signal] : []),
+          ...(billingRefusal.signal ? [billingRefusal.signal] : []),
+        ])
+        const cancel = (options.routingWaitTimer ?? startRoutingWaitTimer)(
+          routingCapacityWaitMs,
+          () => wait.abort(),
+        )
+        try {
+          const consumer = await options.consumer(waitSignal)
+          if (!consumer || waitSignal.aborted) return veto
+          const excluded = new Set(input.excluded)
+          excluded.add(billingRefusal.accountId)
+          const routed = await continueRoutedKey(
+            consumer,
+            options.provider,
+            input.modelID,
+            input.sessionID,
+            excluded,
+            continuation,
+            waitSignal,
+          )
+          if (!routed || waitSignal.aborted) return veto
+          rememberRoutingChoice(
+            key,
+            routed,
+            billingRefusal.data.firstBillingRefusal,
+          )
+          return routed.routeId
+        } catch {
+          // Throwing from this hook leaves OpenCode's retry policy in force.
+          // A failed continuation must instead keep the provider's refusal.
+          return veto
+        } finally {
+          cancel()
+        }
+      }
       const consumer = await options.consumer(signal)
       signal?.throwIfAborted()
       if (!consumer) {
@@ -504,7 +617,6 @@ export function createVaultAdapter(
         if (input.phase === 'retry') return undefined
         throw await unserved(new ClaustrumAuthError('no-vault-account'))
       }
-      const failed = input.rerouteFrom
       const attempted = candidates.find(
         (row) => row.account.accountId === failed?.accountId,
       )?.account
@@ -543,11 +655,7 @@ export function createVaultAdapter(
         )
         signal?.throwIfAborted()
         if (routed) {
-          routingChoices.set(socketKey(input.sessionID, input.kind), routed)
-          if (routingChoices.size > 256) {
-            const oldest = routingChoices.keys().next().value
-            if (oldest !== undefined) routingChoices.delete(oldest)
-          }
+          rememberRoutingChoice(key, routed)
           return routed.routeId
         }
       } catch (error) {
@@ -616,7 +724,8 @@ export function createVaultAdapter(
       const key = socketKey(sessionID, kind)
       const choice = routingChoices.get(key)
       routingChoices.delete(key)
-      const routed = choice?.routeId === accountId ? choice : undefined
+      const routed =
+        choice?.routed.routeId === accountId ? choice.routed : undefined
       const hostAttempt = billingAttempts?.get(key)
       billingAttempts?.delete(key)
       const url = options.handshakes?.pending.get(key)
@@ -626,6 +735,9 @@ export function createVaultAdapter(
           attempt: {
             billingAttempt: hostAttempt,
             routed,
+            firstBillingRefusal: routed
+              ? choice?.firstBillingRefusal
+              : undefined,
           } satisfies VaultAttempt,
         }
       options.handshakes?.pending.delete(key)
@@ -807,50 +919,62 @@ export function createVaultAdapter(
       return undefined
     },
     async rewriteResponse({ response, attempt }) {
-      const secret = attempt.data?.receipt?.accessToken
+      const data = attempt.data
+      const secret = data?.receipt?.accessToken
       if (!secret) return undefined
       const rewritten = observeBillingResponse(
-        attempt.data?.billing,
+        data.billing,
         await redactResponse(response, [secret]),
-        routedCompletion(
-          attempt.data?.routed,
-          attempt.sessionID,
-          attempt.data?.sentAt,
-          response,
-        ),
+        routedCompletion(data.routed, attempt.sessionID, data.sentAt, response),
         { billAtTerminal: true },
       )
+      if (data.billingRefusal?.continuation) {
+        // OpenCode's retry hook can veto a retry but cannot replace its error.
+        // When another key in the same admission also proves it has no credit,
+        // bill its actual response but keep the first refusal readable.
+        const body = await rewritten.arrayBuffer()
+        data.firstBillingRefusal ??= {
+          body,
+          init: {
+            status: rewritten.status,
+            statusText: rewritten.statusText,
+            headers: rewritten.headers,
+          },
+        }
+        return new Response(
+          data.firstBillingRefusal.body,
+          data.firstBillingRefusal.init,
+        )
+      }
       return isLocalLimitRefusal(response)
         ? localLimitRefusal(rewritten, localLimitRetry(response))
         : rewritten
     },
     responseRetry({ response, attempt }) {
+      if (
+        attempt.data?.billingRefusal &&
+        !attempt.data.billingRefusal.continuation
+      )
+        return 'veto'
       return attempt.data?.localRefusal ?? localLimitRetry(response)
     },
-    async limitFromResponse({ status, headers, body, attempt }) {
-      if (attempt.data?.localRefusal) return undefined
-      if (attempt.data?.routed && !attempt.data.routingRefusalReported) {
-        attempt.data.routingRefusalReported = true
-        if (status === 429)
-          reportRoutedBackoff(
-            attempt.data.routed,
-            attempt.sessionID,
-            attempt.data.sentAt,
-            headers,
-            now(),
-          )
-        else
-          await reportRoutedBalance(
-            attempt.data.routed,
-            attempt.sessionID,
-            attempt.data.sentAt,
-            options.entry.service,
-            status,
-            body ?? (async () => ''),
-          )
-      }
+    async limitFromResponse({ status, headers, body, attempt, signal }) {
+      const data = attempt.data
+      if (data?.localRefusal) return undefined
+      if (data?.billingRefusal) return data.billingRefusal.limit
+      const observedAtMs = now()
+      const balance =
+        data?.routed && status === 402 && hasBalanceRule(options.entry.service)
+          ? await inspectBalanceResponse(
+              options.entry.service,
+              status,
+              body,
+              data.routed.billingContinuationCapable ? data.billing : undefined,
+              signal,
+            )
+          : undefined
       const parsed = await limitFromReply({
-        account: attempt.data?.observation?.binding.account ?? {
+        account: data?.observation?.binding.account ?? {
           namespace: 'claustrum-auth:standalone',
           accountId: attempt.accountId,
           incarnation: 'standalone',
@@ -858,11 +982,55 @@ export function createVaultAdapter(
         service: options.entry.service,
         status,
         headers,
-        body,
-        now: now(),
+        body: balance ? async () => balance.text ?? '' : body,
+        now: observedAtMs,
       })
-      if (parsed && attempt.data) attempt.data.limit = parsed
-      return parsed ? toOpenCode2LimitSignal(parsed) : undefined
+      const limit = parsed ? toOpenCode2LimitSignal(parsed) : undefined
+      if (parsed && data) data.limit = parsed
+      if (data?.routed && !data.routingRefusalReported) {
+        data.routingRefusalReported = true
+        const continuation = proveBillingExhaustion(
+          data.routed,
+          attempt.kind === 'primary' ? 'main' : undefined,
+          data.sentAt,
+          observedAtMs,
+          status,
+          balance?.providerCode,
+          data.billing?.attemptId,
+        )
+        if (
+          limit &&
+          parsed?.kind === 'payment-balance' &&
+          data.routed.billingContinuationCapable
+        ) {
+          data.billingRefusal = { limit, continuation }
+          billingRefusals.set(limit, {
+            key: socketKey(attempt.sessionID, attempt.kind),
+            accountId: attempt.accountId,
+            modelId: attempt.modelID,
+            signal,
+            data,
+          })
+        }
+        if (status === 429)
+          reportRoutedBackoff(
+            data.routed,
+            attempt.sessionID,
+            data.sentAt,
+            headers,
+            observedAtMs,
+          )
+        else if (!continuation)
+          reportRoutedBalance(
+            data.routed,
+            attempt.sessionID,
+            data.sentAt,
+            options.entry.service,
+            status,
+            balance?.text,
+          )
+      }
+      return limit
     },
     // Frames of an owned socket; HTTP streams keep the installer's default
     // (nothing read from their events), as before WebSocket was served.

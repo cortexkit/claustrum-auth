@@ -14,6 +14,7 @@ export {
   BillingAttempt,
   billingUsage,
   hasBillingAccessor,
+  inspectBalanceResponse,
   observeBillingResponse,
 } from './billing.js'
 export type { CatalogTrust, CatalogTrustOptions } from './catalog-trust.js'
@@ -81,10 +82,12 @@ export {
   routingProviderName,
   supportedProviders,
 } from './providers.js'
-export type { RoutedKey } from './routing.js'
+export type { BillingContinuation, RoutedKey } from './routing.js'
 export {
   checkRoutedModelRetired,
+  continueRoutedKey,
   hasVaultRoutingAccessor,
+  proveBillingExhaustion,
   reportRoutedBackoff,
   reportRoutedBalance,
   routedCompletion,
