@@ -33,7 +33,18 @@ export function paidKeyChoice(account_id: string, credential_id: string) {
   }
 }
 
-export function emptyCredits(message: string) {
+/** Use distinct `param` values to tell which key's refusal reaches the caller. */
+export function emptyBalance(param: string) {
+  return Response.json(
+    {
+      error: { message: 'Insufficient Balance', type: 'unknown_error', param },
+    },
+    { status: 402 },
+  )
+}
+
+/** OpenRouter's refusal, which doesn't prove that the key is empty. */
+function emptyCredits(message: string) {
   return Response.json(
     { error: { message, metadata: { limit_source: 'openrouter_credits' } } },
     { status: 402 },
@@ -54,4 +65,12 @@ export function capacityRouting(accountId: string, onFull?: () => void) {
     return { account_id: accountId }
   })
   return { ...capture, timing }
+}
+
+/** The first refusal of a continuation scenario, on that scenario's provider. */
+export function balanceRefusal(scenario: string, text: string) {
+  if (scenario === 'openrouter') return emptyCredits(text)
+  return scenario === 'bare 402'
+    ? Response.json({ error: { message: text } }, { status: 402 })
+    : emptyBalance(text)
 }

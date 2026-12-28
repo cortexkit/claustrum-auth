@@ -275,8 +275,11 @@ restore that mark; a request to the same account joins that clear before sending
 
 With a Thalamus runner that supports continuing paid admissions, only a main
 request can continue on another key. Routing must have marked the initial
-selection as eligible to continue, and the OpenRouter credits refusal must
-prove that the attempt was not charged. DeepSeek's status alone is not proof.
+selection as eligible to continue, and the refusal's body must prove that the
+key is empty and the attempt was not charged. DeepSeek's exact
+`Insufficient Balance` error does. A 402 status alone doesn't, nor does
+OpenRouter's credits refusal, which can also mean that this one request costs
+more than what is left.
 If routing does not choose a replacement that can send now, the request ends
 with the first provider refusal, with credentials removed. The plugin does not
 ask for a fresh admission. Older runners and standalone requests keep the

@@ -26,8 +26,9 @@ import { testTiming, withTestTiming } from './phase-timing.ts'
 import { platformModels } from './platform-wire.ts'
 import { installRoutingAccessor } from './routing-accessor-fixture.ts'
 import {
+  balanceRefusal,
   billingAdmissionId,
-  emptyCredits,
+  emptyBalance,
   paidKeyChoice,
   routing,
 } from './routing-fixtures.ts'
@@ -130,12 +131,14 @@ test.each([
   'hold',
   'unmarked',
   'no bill',
-  'deepseek',
+  'bare 402',
+  'openrouter',
   'title',
   'legacy',
 ] as const)('core billing continuation: %s', async (scenario) => {
-  const service = scenario === 'deepseek' ? 'deepseek' : 'openrouter'
+  const service = scenario === 'openrouter' ? 'openrouter' : 'deepseek'
   const capable = scenario !== 'legacy'
+  const proved = scenario !== 'bare 402' && scenario !== 'openrouter'
   const capacityRecheck = scenario === 'capacity recheck'
   const success =
     capacityRecheck || scenario === 'selected' || scenario === 'legacy'
@@ -164,10 +167,7 @@ test.each([
   }, capable)
   let now = backoffNow
   const sends: (string | null)[] = []
-  const refusal =
-    service === 'deepseek'
-      ? new Response('DeepSeek provider refusal', { status: 402 })
-      : emptyCredits('first provider refusal')
+  const refusal = balanceRefusal(scenario, 'first provider refusal')
   const firstBody = await refusal.clone().text()
   const entry = { ...fixtureEntries[0], service }
   const serve = createFetch({
@@ -199,7 +199,7 @@ test.each([
       return sends.length === 1
         ? refusal
         : scenario === 'two empty keys'
-          ? emptyCredits('second provider refusal')
+          ? emptyBalance('second provider refusal')
           : Response.json({ reply: 'served' })
     },
   })
@@ -218,14 +218,15 @@ test.each([
     'unmarked',
     'no bill',
     'title',
-    'deepseek',
+    'bare 402',
+    'openrouter',
     'legacy',
   ].includes(scenario)
   expect(bills.map((bill) => [bill.status, bill.billing_exhausted])).toEqual(
     scenario === 'no bill'
       ? []
       : [
-          [402, capable && service === 'openrouter' ? true : undefined],
+          [402, capable && proved ? true : undefined],
           ...(canTrySecond ? [success ? [200, undefined] : [402, true]] : []),
         ],
   )
@@ -238,17 +239,22 @@ test.each([
     expect(questions[1]?.mode).toBeUndefined()
     expect(
       reports.filter((report) => report.outcome === 'credential_refused'),
-    ).toEqual([
-      {
-        account_id: 'a',
-        credential_id: 'a',
-        outcome: 'credential_refused',
-        provider_code:
-          service === 'deepseek' ? 'http_402' : 'openrouter_credits',
-        request_id: ids[0],
-        started_at_ms: backoffNow,
-      },
-    ])
+    ).toEqual(
+      // A capable runner hears of a refusal only with proof, and without a
+      // bill the body isn't read for one.
+      capable && (!proved || scenario === 'no bill')
+        ? []
+        : [
+            {
+              account_id: 'a',
+              credential_id: 'a',
+              outcome: 'credential_refused',
+              provider_code: capable ? 'billing_exhausted' : 'http_402',
+              request_id: ids[0],
+              started_at_ms: backoffNow,
+            },
+          ],
+    )
   } else {
     const twoEmpty = scenario === 'two empty keys'
     expect(questions).toHaveLength(twoEmpty || capacityRecheck ? 3 : 2)
@@ -266,7 +272,7 @@ test.each([
           account,
           credential_id: account,
           status: 402,
-          provider_code: 'openrouter_credits',
+          provider_code: 'billing_exhausted',
           started_at_ms: backoffNow + index * 10,
           observed_at_ms: backoffNow + (index + 1) * 10,
           uncharged: true,

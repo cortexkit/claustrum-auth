@@ -587,6 +587,7 @@ export function createFetch(options: FetchOptions): CoreFetch {
             options.entry.service,
             response.status,
             balance?.text,
+            balance?.providerCode,
           )
         if (response.ok || (response.status === 402 && !balance402)) {
           if (limits && observation) {
