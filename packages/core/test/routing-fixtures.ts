@@ -1,20 +1,54 @@
 import { installRoutingAccessor } from './routing-accessor-fixture.ts'
 
-export function routing(answer: (call: number) => Promise<unknown>) {
+export function routing(
+  answer: (call: number, request: Record<string, unknown>) => Promise<unknown>,
+  billingContinuation = false,
+) {
   const calls: {
     session: string
     request: Record<string, unknown>
     options: unknown
   }[] = []
-  const reports: unknown[] = []
+  const reports: Record<string, unknown>[] = []
   installRoutingAccessor((session: string) => ({
+    ...(billingContinuation ? { account_continue_billing: true } : {}),
     accountFor: (request: Record<string, unknown>, options: unknown) => {
       calls.push({ session, request, options })
-      return answer(calls.length)
+      return answer(calls.length, request)
     },
-    report: (payload: unknown) => reports.push(payload),
+    report: (payload: Record<string, unknown>) => reports.push(payload),
   }))
   return { calls, reports }
+}
+
+export const billingAdmissionId = 'paid-admission'
+
+export function paidKeyChoice(account_id: string, credential_id: string) {
+  return {
+    account_id,
+    credential_id,
+    admission_id: billingAdmissionId,
+    continued_from: billingAdmissionId,
+    account_continue_billing: true,
+  }
+}
+
+/** DeepSeek's proved empty balance; `param` tells two refusals apart. */
+export function emptyBalance(param: string) {
+  return Response.json(
+    {
+      error: { message: 'Insufficient Balance', type: 'unknown_error', param },
+    },
+    { status: 402 },
+  )
+}
+
+/** OpenRouter's refusal, which doesn't prove that the key is empty. */
+function emptyCredits(message: string) {
+  return Response.json(
+    { error: { message, metadata: { limit_source: 'openrouter_credits' } } },
+    { status: 402 },
+  )
 }
 
 export function capacityRouting(accountId: string, onFull?: () => void) {
@@ -31,4 +65,12 @@ export function capacityRouting(accountId: string, onFull?: () => void) {
     return { account_id: accountId }
   })
   return { ...capture, timing }
+}
+
+/** The first refusal of a continuation scenario, on that scenario's provider. */
+export function balanceRefusal(scenario: string, text: string) {
+  if (scenario === 'openrouter') return emptyCredits(text)
+  return scenario === 'bare 402'
+    ? Response.json({ error: { message: text } }, { status: 402 })
+    : emptyBalance(text)
 }

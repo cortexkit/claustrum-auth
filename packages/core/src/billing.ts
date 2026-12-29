@@ -4,9 +4,11 @@ import { watchServerSentEvents } from '@cortexkit/common-auth/opencode2'
 import {
   type BillingRequestKind,
   type BillingUsage,
+  billingSignIn,
   reportRouting,
   sessionCachePolicy,
 } from '@cortexkit/common-auth/routing-accessor'
+import { billingExhaustionCode, hasBalanceRule } from './balance.js'
 import type { BillingSemantics, ProviderEntry } from './providers.js'
 import { routingProviderName } from './providers.js'
 
@@ -244,7 +246,7 @@ class ResponseCompletion {
 
 /** One receipt and one UUID for one physical send, including redirects and retries. */
 export class BillingAttempt extends ResponseCompletion {
-  private readonly attemptId = randomUUID()
+  readonly attemptId = randomUUID()
   private reported = false
   private outputStarted = false
   private responseId?: string
@@ -253,6 +255,7 @@ export class BillingAttempt extends ResponseCompletion {
   private semantics?: BillingSemantics
   private status?: number
   private ended = false
+  private billingExhausted = false
 
   constructor(
     private readonly entry: ProviderEntry,
@@ -357,6 +360,20 @@ export class BillingAttempt extends ResponseCompletion {
     this.end()
   }
 
+  balanceRefusal(
+    status: number,
+    body: string | undefined,
+    proved: boolean,
+  ): void {
+    this.billingExhausted = proved
+    if (body !== undefined) {
+      try {
+        this.json(JSON.parse(body))
+      } catch {}
+    }
+    this.end(false, false, status)
+  }
+
   end(
     outputStarted = this.outputStarted,
     ended = this.ended,
@@ -364,6 +381,8 @@ export class BillingAttempt extends ResponseCompletion {
   ): void {
     if (this.reported) return
     this.reported = true
+    const provider = routingProviderName(this.provider)
+    const signIn = billingSignIn(this.receipt.rowFacts, provider)
     const warming = sessionCachePolicy(this.sessionId)?.keep_warm
     const implicit = this.entry.billing?.implicitCache
     const usage = finalizedUsage(
@@ -380,7 +399,8 @@ export class BillingAttempt extends ResponseCompletion {
       ...(this.receipt.accountIdentity
         ? { accountId: this.receipt.accountIdentity }
         : {}),
-      provider: routingProviderName(this.provider),
+      provider,
+      ...(signIn ? { signIn } : {}),
       model: this.model,
       outcome:
         this.failed || (status !== undefined && (status < 200 || status >= 300))
@@ -396,6 +416,7 @@ export class BillingAttempt extends ResponseCompletion {
       ...(this.entry.chargeBasis
         ? { chargeBasis: this.entry.chargeBasis }
         : {}),
+      ...(this.billingExhausted ? { billingExhausted: true } : {}),
       ...(usage ? { usage } : {}),
       ...(implicit || (warming && warming !== 'off')
         ? {
@@ -409,6 +430,33 @@ export class BillingAttempt extends ResponseCompletion {
         : {}),
     })
   }
+}
+
+/** Read the refusal before closing its bill, without waiting on a cancelled body. */
+export async function inspectBalanceResponse(
+  service: string,
+  status: number,
+  body: (() => Promise<string>) | undefined,
+  record: BillingAttempt | undefined,
+  signal?: AbortSignal,
+) {
+  if (status !== 402 || !hasBalanceRule(service)) return {}
+  let text: string | undefined
+  if (body && (record || service === 'openrouter') && !signal?.aborted) {
+    let cancel: (() => void) | undefined
+    try {
+      text = await new Promise<string | undefined>((resolve) => {
+        cancel = () => resolve(undefined)
+        signal?.addEventListener('abort', cancel, { once: true })
+        void Promise.resolve().then(body).then(resolve, cancel)
+      })
+    } finally {
+      if (cancel) signal?.removeEventListener('abort', cancel)
+    }
+  }
+  const providerCode = billingExhaustionCode(service, status, text)
+  record?.balanceRefusal(status, text, providerCode !== undefined)
+  return { text, providerCode }
 }
 
 /** Observe once for billing and routed completion; otherwise leave the body untouched. */

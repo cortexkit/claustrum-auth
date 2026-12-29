@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { BillingAttempt } from '../src/billing.ts'
 import {
   createFetch,
   fixtureEntries,
@@ -20,9 +21,271 @@ import {
 import { testTiming, withTestTiming } from './phase-timing.ts'
 import { platformModels } from './platform-wire.ts'
 import { installRoutingAccessor } from './routing-accessor-fixture.ts'
-import { routing } from './routing-fixtures.ts'
+import {
+  balanceRefusal,
+  billingAdmissionId,
+  emptyBalance,
+  paidKeyChoice,
+  routing,
+} from './routing-fixtures.ts'
 
 const backoffNow = Date.UTC(2026, 0, 1)
+
+test.each([
+  'selected',
+  'capacity recheck',
+  'two empty keys',
+  'undefined',
+  'refused',
+  'hold',
+  'unmarked',
+  'no bill',
+  'bare 402',
+  'openrouter',
+  'title',
+  'legacy',
+] as const)('core billing continuation: %s', async (scenario) => {
+  const service = scenario === 'openrouter' ? 'openrouter' : 'deepseek'
+  const capable = scenario !== 'legacy'
+  const proved = scenario !== 'bare 402' && scenario !== 'openrouter'
+  const capacityRecheck = scenario === 'capacity recheck'
+  const success =
+    capacityRecheck || scenario === 'selected' || scenario === 'legacy'
+  const canTrySecond = success || scenario === 'two empty keys'
+  const h = await harness([
+    row('a', { accountId: undefined }),
+    row('b', { accountId: undefined }),
+  ])
+  const { calls, reports } = routing(async (call) => {
+    if (call === 1)
+      return scenario === 'unmarked'
+        ? { account_id: 'a' }
+        : paidKeyChoice('a', 'a')
+    if (scenario === 'undefined' || (call === 3 && !capacityRecheck))
+      return undefined
+    if (capacityRecheck && call === 2)
+      return {
+        refused: { code: 'concurrency_full', resets_at_ms: Date.now() + 10 },
+      }
+    if (scenario === 'refused')
+      return { refused: { code: 'account_selection_final' } }
+    const selection = paidKeyChoice('b', 'b')
+    return scenario === 'hold'
+      ? { ...selection, hold: { retry_after_ms: 100 } }
+      : selection
+  }, capable)
+  let now = backoffNow
+  const sends: (string | null)[] = []
+  const refusal = balanceRefusal(scenario, 'first provider refusal')
+  const firstBody = await refusal.clone().text()
+  const entry = { ...fixtureEntries[0], service }
+  const serve = createFetch({
+    entry,
+    placeholder,
+    consumer: h.consumer,
+    now: () => now,
+    routing: {
+      sessionId: 'session',
+      provider: service,
+      modelId: 'model',
+      step: scenario === 'title' ? undefined : 'main',
+    },
+    billing:
+      scenario === 'no bill'
+        ? undefined
+        : (receipt) =>
+            new BillingAttempt(
+              entry,
+              service,
+              'session',
+              'primary',
+              'model',
+              receipt,
+            ),
+    fetch: async (input) => {
+      sends.push(new Request(input).headers.get('authorization'))
+      now += 10
+      return sends.length === 1
+        ? refusal
+        : scenario === 'two empty keys'
+          ? emptyBalance('second provider refusal')
+          : Response.json({ reply: 'served' })
+    },
+  })
+  const response = await serve('https://fixture.invalid', { headers: bearer })
+  expect(response.status).toBe(success ? 200 : 402)
+  expect(await response.text()).toBe(success ? '{"reply":"served"}' : firstBody)
+  expect(sends).toEqual(
+    canTrySecond
+      ? ['Bearer secret-a-1', 'Bearer secret-b-1']
+      : ['Bearer secret-a-1'],
+  )
+  const questions = calls.map(({ request }) => request)
+  const ids = questions.map((question) => question.request_id)
+  const bills = reports.filter((report) => report.kind === 'billing')
+  const terminal = [
+    'unmarked',
+    'no bill',
+    'title',
+    'bare 402',
+    'openrouter',
+    'legacy',
+  ].includes(scenario)
+  expect(bills.map((bill) => [bill.status, bill.billing_exhausted])).toEqual(
+    scenario === 'no bill'
+      ? []
+      : [
+          [402, capable && proved ? true : undefined],
+          ...(canTrySecond ? [success ? [200, undefined] : [402, true]] : []),
+        ],
+  )
+  expect(new Set(bills.map((bill) => bill.attempt_id)).size).toBe(bills.length)
+  expect(questions[0]?.account_continue_billing).toBe(
+    capable && scenario !== 'title' ? true : undefined,
+  )
+  if (terminal) {
+    expect(questions).toHaveLength(scenario === 'legacy' ? 2 : 1)
+    expect(questions[1]?.mode).toBeUndefined()
+    expect(
+      reports.filter((report) => report.outcome === 'credential_refused'),
+    ).toEqual(
+      // A capable runner hears of a refusal only with proof, and without a
+      // bill the body isn't read for one.
+      capable && (!proved || scenario === 'no bill')
+        ? []
+        : [
+            {
+              account_id: 'a',
+              credential_id: 'a',
+              outcome: 'credential_refused',
+              provider_code: capable ? 'billing_exhausted' : 'http_402',
+              request_id: ids[0],
+              started_at_ms: backoffNow,
+            },
+          ],
+    )
+  } else {
+    const twoEmpty = scenario === 'two empty keys'
+    expect(questions).toHaveLength(twoEmpty || capacityRecheck ? 3 : 2)
+    for (const [index, account] of (twoEmpty ? ['a', 'b'] : ['a']).entries()) {
+      expect(questions[index + 1]).toEqual({
+        provider: service,
+        modelId: 'model',
+        mode: 'continue',
+        request_id: expect.any(String),
+        after: ids[index],
+        exhausted: {
+          limit_window: 'billing_exhausted',
+          admission_id: billingAdmissionId,
+          attempt_id: bills[index]?.attempt_id,
+          account,
+          credential_id: account,
+          status: 402,
+          provider_code: 'billing_exhausted',
+          started_at_ms: backoffNow + index * 10,
+          observed_at_ms: backoffNow + (index + 1) * 10,
+          uncharged: true,
+          before_output: true,
+        },
+        step: 'main',
+        refusals: true,
+        account_continue_billing: true,
+        waits_for_capacity: true,
+        candidates: {
+          view_digest: expect.any(String),
+          accounts:
+            index === 0 ? [{ account_id: 'b', credential_id: 'b' }] : [],
+        },
+      })
+    }
+    if (capacityRecheck)
+      expect(questions[2]).toEqual({
+        ...questions[1],
+        request_id: expect.any(String),
+      })
+    expect(new Set(ids).size).toBe(questions.length)
+    expect(
+      reports.filter((report) => report.outcome === 'credential_refused'),
+    ).toEqual([])
+  }
+  expect(reports.filter((report) => report.outcome === 'served')).toEqual(
+    success
+      ? [
+          {
+            account_id: 'b',
+            credential_id: 'b',
+            outcome: 'served',
+            headers: {},
+            request_id: ids.at(-1),
+            started_at_ms: backoffNow + 10,
+          },
+        ]
+      : [],
+  )
+})
+
+test.each(['read error', 'cancelled'] as const)(
+  'core billing continuation bills a 402 once if its body is %s',
+  async (scenario) => {
+    const h = await harness([row('a', { accountId: undefined })])
+    const { calls, reports } = routing(
+      async () => paidKeyChoice('a', 'a'),
+      true,
+    )
+    const controller = new AbortController()
+    const broken = new Error('402 body was lost')
+    const entry = { ...fixtureEntries[0], service: 'openrouter' }
+    const serve = createFetch({
+      entry,
+      placeholder,
+      consumer: h.consumer,
+      routing: {
+        sessionId: 'session',
+        provider: 'openrouter',
+        modelId: 'model',
+        step: 'main',
+      },
+      billing: (receipt) =>
+        new BillingAttempt(
+          entry,
+          'openrouter',
+          'session',
+          'primary',
+          'model',
+          receipt,
+        ),
+      fetch: async () =>
+        new Response(
+          new ReadableStream(
+            {
+              pull(stream) {
+                if (scenario === 'cancelled') {
+                  controller.abort(broken)
+                  stream.close()
+                } else stream.error(broken)
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+          { status: 402 },
+        ),
+    })
+    const read = serve('https://fixture.invalid', {
+      headers: bearer,
+      signal: controller.signal,
+    }).then((response) => response.text())
+    await expect(read).rejects.toThrow(broken.message)
+    expect(calls).toHaveLength(1)
+    expect(reports).toEqual([
+      expect.objectContaining({
+        kind: 'billing',
+        status: 402,
+        outcome: 'failed',
+      }),
+    ])
+    expect(reports[0]).not.toHaveProperty('billing_exhausted')
+  },
+)
 
 const retirementCases: {
   name: string

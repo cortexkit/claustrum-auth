@@ -9,7 +9,11 @@ import {
   statusVaultOrder,
 } from '@cortexkit/common-auth/limits'
 import { hasBalanceRule } from './balance.js'
-import { type BillingAttempt, observeBillingResponse } from './billing.js'
+import {
+  type BillingAttempt,
+  inspectBalanceResponse,
+  observeBillingResponse,
+} from './billing.js'
 import { type CatalogTrust, sharedCatalogTrust } from './catalog-trust.js'
 import { certificateRefusal } from './certificates.js'
 import { waitForFirstRoster } from './first-roster.js'
@@ -24,7 +28,10 @@ import {
   redactResponse,
 } from './placement.js'
 import {
+  type BillingContinuation,
   checkRoutedModelRetired,
+  continueRoutedKey,
+  proveBillingExhaustion,
   reportRoutedBackoff,
   reportRoutedBalance,
   routedCompletion,
@@ -128,6 +135,7 @@ export function createFetch(options: FetchOptions): CoreFetch {
     }
     const tried = new Set<string>()
     let routedAttempt = false
+    let firstBillingRefusal: Response | undefined
     const rejected = new Set<string>()
     const secrets: string[] = []
     let redirectBilling:
@@ -138,6 +146,7 @@ export function createFetch(options: FetchOptions): CoreFetch {
           response: Response
           account: LimitCandidate['account']
           parsed: Awaited<ReturnType<typeof limitFromReply>>
+          continuation?: BillingContinuation
         }
       | undefined
     let history = createRequestHistory({
@@ -230,7 +239,8 @@ export function createFetch(options: FetchOptions): CoreFetch {
               pending.parsed,
             )
           : decide('pre-send', rows)
-        if (ownDecision.action === 'pass' && pending)
+        const continuation = pending?.continuation
+        if (ownDecision.action === 'pass' && pending && !continuation)
           return await redactResponse(pending.response, secrets)
         const nextRoute =
           ownDecision.action === 'reroute'
@@ -248,16 +258,36 @@ export function createFetch(options: FetchOptions): CoreFetch {
         // Another account's turn is a new model request, so it is checked
         // before routing is asked for that account.
         if (pending && trust.enabled) await trust.assertTrusted()
-        const routed = await selectRoutedKey(
-          options.consumer,
-          options.routing?.provider ?? options.entry.service,
-          options.routing?.modelId ?? '',
-          options.routing?.sessionId,
-          new Set([...tried, ...rejected]),
-          nextRoute,
-          signal,
-          options.routing?.step,
-        )
+        const excluded = new Set([...tried, ...rejected])
+        const routing = options.routing
+        const routed = continuation
+          ? routing?.sessionId
+            ? await continueRoutedKey(
+                options.consumer,
+                routing.provider,
+                routing.modelId,
+                routing.sessionId,
+                excluded,
+                continuation,
+                signal,
+              )
+            : undefined
+          : await selectRoutedKey(
+              options.consumer,
+              routing?.provider ?? options.entry.service,
+              routing?.modelId ?? '',
+              routing?.sessionId,
+              excluded,
+              nextRoute,
+              signal,
+              routing?.step,
+            )
+        if (pending?.continuation && !routed) {
+          const refusal = firstBillingRefusal ?? pending.response
+          if (pending.response !== refusal)
+            await pending.response.body?.cancel().catch(() => {})
+          return await redactResponse(refusal, secrets)
+        }
         routedAttempt = routed !== undefined
         const routedId = routed?.routeId
         // Keep a failed provider response readable until a replacement send
@@ -294,7 +324,8 @@ export function createFetch(options: FetchOptions): CoreFetch {
           )
             continue
         }
-        await pending?.response.body?.cancel().catch(() => {})
+        if (pending?.response !== firstBillingRefusal)
+          await pending?.response.body?.cancel().catch(() => {})
         pending = undefined
         tried.add(route)
         const previousMark = rateLimitMarks.get(route)
@@ -304,6 +335,14 @@ export function createFetch(options: FetchOptions): CoreFetch {
         let bytes = body
         let response: Response
         let sentAt: number | undefined
+        let balance:
+          | {
+              observedAtMs: number
+              attemptId?: string
+              text?: string
+              providerCode?: string
+            }
+          | undefined
         let redirects = 0
         for (;;) {
           signal.throwIfAborted()
@@ -356,6 +395,32 @@ export function createFetch(options: FetchOptions): CoreFetch {
                 return reply
               }
               billing = options.billing?.(receipt)
+              if (
+                routed &&
+                reply.status === 402 &&
+                hasBalanceRule(options.entry.service)
+              ) {
+                const observedAtMs = now()
+                const refusalBill = routed.billingContinuationCapable
+                  ? billing
+                  : undefined
+                balance = {
+                  observedAtMs,
+                  attemptId: refusalBill?.attemptId,
+                  ...(await inspectBalanceResponse(
+                    options.entry.service,
+                    reply.status,
+                    () => reply.clone().text(),
+                    refusalBill,
+                    outbound.signal,
+                  )),
+                }
+                if (outbound.signal.aborted) {
+                  void reply.body?.cancel().catch(() => {})
+                  outbound.signal.throwIfAborted()
+                }
+                if (refusalBill) return reply
+              }
               return observeBillingResponse(
                 billing,
                 reply,
@@ -429,7 +494,7 @@ export function createFetch(options: FetchOptions): CoreFetch {
           ...initial.account,
           accountId: route,
         }
-        const observedAt = now()
+        const observedAt = balance?.observedAtMs ?? now()
         if (options.routing)
           checkRoutedModelRetired(
             routed,
@@ -451,18 +516,32 @@ export function createFetch(options: FetchOptions): CoreFetch {
           service: options.entry.service,
           status: response.status,
           headers: response.headers,
-          body: () => response.clone().text(),
+          body: () =>
+            balance
+              ? Promise.resolve(balance.text ?? '')
+              : response.clone().text(),
           now: observedAt,
         })
         const balance402 = parsed?.kind === 'payment-balance'
-        await reportRoutedBalance(
+        const nextContinuation = proveBillingExhaustion(
           routed,
-          options.routing?.sessionId,
+          routing?.step,
           sentAt,
-          options.entry.service,
+          observedAt,
           response.status,
-          () => response.clone().text(),
+          balance?.providerCode,
+          balance?.attemptId,
         )
+        if (!nextContinuation)
+          reportRoutedBalance(
+            routed,
+            routing?.sessionId,
+            sentAt,
+            options.entry.service,
+            response.status,
+            balance?.text,
+            balance?.providerCode,
+          )
         if (response.ok || (response.status === 402 && !balance402)) {
           if (limits && observation) {
             if (
@@ -491,10 +570,18 @@ export function createFetch(options: FetchOptions): CoreFetch {
             localMarks.set(route, mark)
           }
         }
+        if (nextContinuation) firstBillingRefusal ??= response
+        else {
+          await firstBillingRefusal?.body?.cancel().catch(() => {})
+          firstBillingRefusal = undefined
+          if (balance402 && routed?.billingContinuationCapable)
+            return await redactResponse(response, secrets)
+        }
         pending = {
           response,
           account,
           parsed,
+          continuation: nextContinuation,
         }
       }
     } catch (error) {
@@ -503,6 +590,8 @@ export function createFetch(options: FetchOptions): CoreFetch {
           .billing?.(redirectBilling.receipt)
           ?.end(false, false, redirectBilling.status)
       await pending?.response.body?.cancel().catch(() => {})
+      if (firstBillingRefusal !== pending?.response)
+        await firstBillingRefusal?.body?.cancel().catch(() => {})
       throw redactError(error, secrets)
     }
   }

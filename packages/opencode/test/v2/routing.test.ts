@@ -1,5 +1,8 @@
-import { expect, mock, test } from 'bun:test'
-import { placeholderSecret } from '@cortexkit/common-auth/opencode2'
+import { expect, mock, onTestFinished, test } from 'bun:test'
+import {
+  installOpenCode2Auth,
+  placeholderSecret,
+} from '@cortexkit/common-auth/opencode2'
 import { SIGN_IN_REQUIRED_MESSAGE } from '@cortexkit/common-auth/routing-accessor'
 import { setTestEnv } from '../../../core/test/env.ts'
 import { harness, row, withProviderHarness } from '../../../core/test/fakes.ts'
@@ -10,7 +13,11 @@ import {
 } from '../../../core/test/model-retired-fixture.ts'
 import { installRoutingAccessor } from '../../../core/test/routing-accessor-fixture.ts'
 import {
+  balanceRefusal,
+  billingAdmissionId,
   capacityRouting,
+  emptyBalance,
+  paidKeyChoice,
   routing,
 } from '../../../core/test/routing-fixtures.ts'
 import { fixtureEntries, supportedProviders } from '../../../core/test-entry.ts'
@@ -18,6 +25,7 @@ import {
   createVaultAdapter,
   type VaultAdapterOptions,
 } from '../../src/v2/adapter.ts'
+import { fakeHost, trigger } from './fakes.ts'
 
 const scope = {
   sessionID: 'session',
@@ -154,6 +162,325 @@ async function world(
   }
   return { h, adapter, send }
 }
+
+async function installedRouting(
+  service: string,
+  kind: 'primary' | 'title' = 'primary',
+  routingWaitTimer?: VaultAdapterOptions['routingWaitTimer'],
+  now?: () => number,
+) {
+  const { adapter } = await world(service, false, routingWaitTimer, now)
+  const host = fakeHost([])
+  const placeholder = `Bearer ${placeholderSecret(scope.providerID)}`
+  const installation = await installOpenCode2Auth(host.ctx, adapter, {
+    gateOnPlaceholder: {
+      credential: (headers) =>
+        headers.get('authorization') === placeholder
+          ? placeholderSecret(scope.providerID)
+          : undefined,
+    },
+  })
+  onTestFinished(async () => {
+    await installation.dispose()
+    adapter.dispose()
+    host.dispose()
+  })
+  const draft = {
+    ...scope,
+    kind,
+    model: { id: scope.modelID, providerID: scope.providerID },
+  }
+  const sends: (string | null)[] = []
+  return {
+    sends,
+    async send(signal?: AbortSignal) {
+      const { request } = await trigger(host, 'http.request', {
+        ...draft,
+        request: new Request('https://fixture.invalid', {
+          headers: { authorization: placeholder },
+          signal,
+        }),
+      })
+      sends.push(request.headers.get('authorization'))
+      return async (response: Response) =>
+        (await trigger(host, 'http.response', { ...draft, request, response }))
+          .response
+    },
+    async retry(attempt: number, hostWouldRetry = true) {
+      const { decision } = await trigger(host, 'retry', {
+        ...draft,
+        error: {
+          type: 'provider.error',
+          message: 'insufficient credits',
+          status: 402,
+        },
+        attempt,
+        decision: hostWouldRetry
+          ? { retry: true, delay: 500 }
+          : { retry: false },
+      })
+      return decision
+    },
+  }
+}
+
+test.each([
+  'selected',
+  'two empty keys',
+  'undefined',
+  'refused',
+  'hold',
+  'unmarked',
+  'bare 402',
+  'openrouter',
+  'title',
+  'legacy',
+  'wait cap',
+] as const)('routing OC2 billing continuation: %s', async (scenario) => {
+  let now = backoffNow
+  const clock = routingClock()
+  const service = scenario === 'openrouter' ? 'openrouter' : 'deepseek'
+  const capable = scenario !== 'legacy'
+  const proved = scenario !== 'bare 402' && scenario !== 'openrouter'
+  const success = scenario === 'legacy' || scenario === 'selected'
+  const chain = scenario === 'two empty keys'
+  const host = await installedRouting(
+    service,
+    scenario === 'title' ? 'title' : 'primary',
+    clock.schedule,
+    () => now,
+  )
+  const { calls, reports } = routing(async (call) => {
+    if (call === 1)
+      return scenario === 'unmarked'
+        ? { account_id: 'a' }
+        : paidKeyChoice('a', 'a')
+    if (scenario === 'undefined' || call === 3) return undefined
+    if (scenario === 'refused')
+      return { refused: { code: 'account_selection_final' } }
+    if (scenario === 'wait cap') {
+      clock.advance(10 * 60 * 1000)
+      return {
+        refused: {
+          code: 'concurrency_full',
+          resets_at_ms: Date.now() + 60_000,
+        },
+      }
+    }
+    const selection = paidKeyChoice('b', 'b')
+    return scenario === 'hold'
+      ? { ...selection, hold: { retry_after_ms: 100 } }
+      : selection
+  }, capable)
+  const answer = await host.send()
+  now += 10
+  const firstRefusal = balanceRefusal(scenario, 'first provider refusal')
+  const firstBody = await firstRefusal.clone().text()
+  expect(await (await answer(firstRefusal)).text()).toBe(firstBody)
+  const decision = await host.retry(2, !success)
+  if (success || chain) {
+    expect(decision).toEqual({ retry: true, delay: 0 })
+    const answerSecond = await host.send()
+    now += 10
+    if (chain) {
+      expect(
+        await (
+          await answerSecond(emptyBalance('second provider refusal'))
+        ).text(),
+      ).toBe(firstBody)
+      expect(await host.retry(3)).toEqual({ retry: false })
+    } else await (await answerSecond(Response.json({ reply: 'served' }))).text()
+  } else expect(decision).toEqual({ retry: false })
+  expect(host.sends).toEqual(
+    success || chain
+      ? ['Bearer secret-a-1', 'Bearer secret-b-1']
+      : ['Bearer secret-a-1'],
+  )
+  const first = calls[0]?.request
+  const second = calls[1]?.request
+  const bills = reports.filter((report) => report.kind === 'billing')
+  expect(bills.map((bill) => [bill.status, bill.billing_exhausted])).toEqual([
+    [402, capable && proved ? true : undefined],
+    ...(success ? [[200, undefined]] : chain ? [[402, true]] : []),
+  ])
+  expect(new Set(bills.map((bill) => bill.attempt_id)).size).toBe(bills.length)
+  expect(first?.account_continue_billing).toBe(
+    capable && scenario !== 'title' ? true : undefined,
+  )
+  if (
+    ['unmarked', 'bare 402', 'openrouter', 'title', 'legacy'].includes(scenario)
+  ) {
+    expect(calls).toHaveLength(capable ? 1 : 2)
+    expect(second?.mode).toBeUndefined()
+    expect(
+      reports.filter((report) => report.outcome === 'credential_refused'),
+    ).toHaveLength(proved ? 1 : 0)
+  } else {
+    expect(calls).toHaveLength(chain ? 3 : 2)
+    expect(second).toEqual({
+      provider: 'fixture-a',
+      modelId: 'model',
+      mode: 'continue',
+      step: 'main',
+      refusals: true,
+      waits_for_capacity: true,
+      account_continue_billing: true,
+      request_id: expect.any(String),
+      after: first?.request_id,
+      candidates: {
+        view_digest: expect.any(String),
+        accounts: [{ account_id: 'b', credential_id: 'b' }],
+      },
+      exhausted: {
+        limit_window: 'billing_exhausted',
+        admission_id: billingAdmissionId,
+        attempt_id: bills[0]?.attempt_id,
+        account: 'a',
+        credential_id: 'a',
+        status: 402,
+        provider_code: 'billing_exhausted',
+        started_at_ms: backoffNow,
+        observed_at_ms: backoffNow + 10,
+        uncharged: true,
+        before_output: true,
+      },
+    })
+    expect(second?.request_id).not.toBe(first?.request_id)
+    if (chain)
+      expect(calls[2]?.request).toMatchObject({
+        mode: 'continue',
+        after: second?.request_id,
+        candidates: { accounts: [] },
+        exhausted: {
+          account: 'b',
+          admission_id: billingAdmissionId,
+          attempt_id: bills[1]?.attempt_id,
+        },
+      })
+    expect(
+      reports.filter((report) => report.outcome === 'credential_refused'),
+    ).toEqual([])
+  }
+  expect(reports.filter((report) => report.outcome === 'served')).toEqual(
+    success
+      ? [
+          {
+            outcome: 'served',
+            headers: {},
+            account_id: 'b',
+            credential_id: 'b',
+            request_id: second?.request_id,
+            started_at_ms: backoffNow + 10,
+          },
+        ]
+      : [],
+  )
+})
+
+test('routing OC2 billing continuation proof cannot outlive an interrupted request', async () => {
+  const { calls } = routing(async () => paidKeyChoice('a', 'a'), true)
+  const host = await installedRouting('deepseek')
+  const controller = new AbortController()
+  await (
+    await (
+      await host.send(controller.signal)
+    )(emptyBalance('interrupted'))
+  ).text()
+  controller.abort()
+  expect(await host.retry(2)).toEqual({ retry: false })
+  await (
+    await (
+      await host.send()
+    )(Response.json({ reply: 'new request' }))
+  ).text()
+  expect(host.sends).toEqual(['Bearer secret-a-1', 'Bearer secret-a-1'])
+  expect(calls.map(({ request }) => request.mode)).toEqual([
+    undefined,
+    undefined,
+  ])
+  expect(calls[1]?.request.request_id).not.toBe(calls[0]?.request.request_id)
+})
+
+test('routing OC2 keeps a pending paid choice while other sessions choose', async () => {
+  const { adapter, send } = await world('deepseek')
+  const { calls } = routing(
+    async (_call, request) =>
+      request.mode === 'continue'
+        ? paidKeyChoice('b', 'b')
+        : paidKeyChoice('a', 'a'),
+    true,
+  )
+  const first = await send()
+  const response = emptyBalance('first refusal')
+  const limit = await adapter.limitFromResponse?.({
+    status: response.status,
+    headers: response.headers,
+    body: () => response.clone().text(),
+    attempt: first.attempt,
+  })
+  if (!limit) throw new Error('expected a balance limit')
+  await (await first.respond(response)).text()
+  const accountId = await adapter.chooseAccount({
+    ...scope,
+    phase: 'retry',
+    rerouteFrom: { accountId: first.attempt.accountId, limit },
+  })
+  if (typeof accountId !== 'string') throw new Error('expected a paid choice')
+  await Promise.all(
+    Array.from({ length: 256 }, (_, index) =>
+      adapter.chooseAccount({
+        ...scope,
+        phase: 'request',
+        sessionID: `other-${index}`,
+      }),
+    ),
+  )
+  const second = await adapter.accountHeaders({ ...scope, accountId })
+  if (!second.attempt || typeof second.attempt !== 'object')
+    throw new Error('expected a vault attempt')
+  expect(second.attempt.routed).toMatchObject({
+    credentialId: 'b',
+    requestId: calls[1]?.request.request_id,
+    admissionId: billingAdmissionId,
+  })
+  adapter.dispose()
+})
+
+test.each(['unreadable', 'aborted'] as const)(
+  'routing OC2 bills an %s 402 body once without proof',
+  async (scenario) => {
+    const { calls, reports } = routing(
+      async () => paidKeyChoice('a', 'a'),
+      true,
+    )
+    const { adapter, send } = await world('openrouter')
+    const { attempt } = await send()
+    const controller = new AbortController()
+    if (scenario === 'aborted') controller.abort()
+    const body = mock(async () => {
+      throw new Error('body lost')
+    })
+    const input = {
+      status: 402,
+      headers: new Headers(),
+      body,
+      attempt,
+      signal: controller.signal,
+    }
+    expect(await adapter.limitFromResponse?.(input)).toBeUndefined()
+    expect(await adapter.limitFromResponse?.(input)).toBeUndefined()
+    if (scenario === 'aborted') expect(body).not.toHaveBeenCalled()
+    expect(calls).toHaveLength(1)
+    expect(reports).toEqual([
+      expect.objectContaining({
+        kind: 'billing',
+        status: 402,
+        outcome: 'failed',
+      }),
+    ])
+    expect(reports[0]).not.toHaveProperty('billing_exhausted')
+  },
+)
 
 function routingClock() {
   let now = 0

@@ -125,6 +125,7 @@ function providerConfig(
   })
   return {
     cerebras: chat(`${mock.url}/v1`),
+    deepseek: chat(`${mock.url}/v1`),
     'fixture-a': chat(`${mock.url}/v1`),
     'fixture-b': chat(
       `${mock.url}/client/v4/accounts/configured-account/ai/v1`,
@@ -758,6 +759,65 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
       {
         beforeStart: async (run) => {
           run.env.CLAUSTRUM_AUTH_E2E_REAL_ROWS = '1'
+          run.env.CLAUSTRUM_AUTH_E2E_BILLING = path.join(
+            run.root,
+            'billing.jsonl',
+          )
+        },
+      },
+    )
+  })
+  test('billing: an empty paid key hands the turn to the key that routing confirms', async () => {
+    const ids = ['apikey:deepseek', 'apikey:deepseek:second']
+    await scenario(
+      ids.map((id) => ({ id, providerIds: ['deepseek'], accountId: id })),
+      async (run) => {
+        expect((await run.login('deepseek')).exit).toBe(0)
+        run.mock.next({
+          type: 'status',
+          status: 402,
+          body: '{"error":{"message":"Insufficient Balance","type":"unknown_error","param":null,"code":"invalid_request_error"}}',
+        })
+        const turn = await run.turn('deepseek')
+        const entries = readFileSync(
+          path.join(run.root, 'billing.jsonl'),
+          'utf8',
+        )
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line) as Record<string, unknown>)
+        const questions = entries.flatMap((entry) => {
+          const question = entry.question as Record<string, unknown> | undefined
+          return question?.step === 'main' ? [question] : []
+        })
+        expect(
+          run.wire({ kind: 'primary' }).map((record) => record.authorization),
+        ).toEqual(ids.map((id) => `Bearer ${run.vault.secret(id)}`))
+        expect(turn.exit).toBe(0)
+        const bills = entries.filter(
+          (entry) => entry.request_kind === 'primary',
+        )
+        expect(
+          bills.map((bill) => [bill.status, bill.billing_exhausted]),
+        ).toEqual([
+          [402, true],
+          [200, undefined],
+        ])
+        expect(questions).toHaveLength(2)
+        expect(questions[1]).toMatchObject({
+          mode: 'continue',
+          after: questions[0]?.request_id,
+          exhausted: {
+            limit_window: 'billing_exhausted',
+            attempt_id: bills[0]?.attempt_id,
+            credential_id: ids[0],
+          },
+        })
+      },
+      {
+        beforeStart: async (run) => {
+          run.env.CLAUSTRUM_AUTH_E2E_REAL_ROWS = '1'
+          run.env.CLAUSTRUM_AUTH_E2E_CONTINUE_BILLING = '1'
           run.env.CLAUSTRUM_AUTH_E2E_BILLING = path.join(
             run.root,
             'billing.jsonl',
