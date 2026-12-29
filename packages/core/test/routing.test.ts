@@ -122,6 +122,106 @@ for (const outcome of [
 
 const backoffNow = Date.UTC(2026, 0, 1)
 
+test('core continues an empty paid key with the admission from the real list', async () => {
+  const rows = [row('a')]
+  const earlier = await harness(rows)
+  rows.push(row('b'))
+  const h = await earlier.reopen()
+  const gate = await gateFirstDiscovery(h)
+  const clock = fakeFirstRosterClock()
+  const { calls, reports } = routing(async (call) => {
+    if (call === 1) return undefined
+    if (call === 2) return paidKeyChoice('account-a', 'a')
+    return paidKeyChoice('account-b', 'b')
+  }, true)
+  const entry = { ...fixtureEntries[0], service: 'deepseek' }
+  const sends: (string | null)[] = []
+  const serve = createFetch({
+    entry,
+    placeholder,
+    consumer: h.consumer,
+    routing: {
+      sessionId: 'session',
+      provider: 'deepseek',
+      modelId: 'model',
+      step: 'main',
+    },
+    billing: (receipt) =>
+      new BillingAttempt(
+        entry,
+        'deepseek',
+        'session',
+        'primary',
+        'model',
+        receipt,
+      ),
+    fetch: async (input) => {
+      sends.push(new Request(input).headers.get('authorization'))
+      return sends.length === 1 ? emptyBalance() : new Response('served')
+    },
+  })
+  const outcome = serve('https://fixture.invalid', { headers: bearer }).then(
+    async (response) => ({
+      status: response.status,
+      text: await response.text(),
+    }),
+  )
+  try {
+    await Promise.race([clock.scheduled, outcome])
+    expect(clock.pending()).toBe(1)
+    expect(h.consumer.snapshot()?.saved).toBe(true)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.request).toMatchObject({
+      account_continue_billing: true,
+      candidates: {
+        accounts: [{ account_id: 'account-a', credential_id: 'a' }],
+      },
+    })
+    expect(h.reads).toEqual([])
+    expect(sends).toEqual([])
+    gate.release()
+    expect(await outcome).toEqual({ status: 200, text: 'served' })
+    expect(h.reads).toEqual(['a', 'b'])
+    expect(sends).toEqual(['Bearer secret-a-1', 'Bearer secret-b-1'])
+    expect(calls).toHaveLength(3)
+    const [saved, listed, continued] = calls.map(({ request }) => request)
+    expect(listed?.request_id).not.toBe(saved?.request_id)
+    expect(listed?.mode).toBeUndefined()
+    expect(listed).toMatchObject({
+      account_continue_billing: true,
+      candidates: {
+        accounts: [
+          { account_id: 'account-a', credential_id: 'a' },
+          { account_id: 'account-b', credential_id: 'b' },
+        ],
+      },
+    })
+    const bill = reports.find(
+      (report) => report.kind === 'billing' && report.status === 402,
+    )
+    expect(bill).toMatchObject({
+      billing_exhausted: true,
+      attempt_id: expect.any(String),
+    })
+    expect(continued).toMatchObject({
+      mode: 'continue',
+      after: listed?.request_id,
+      candidates: {
+        accounts: [{ account_id: 'account-b', credential_id: 'b' }],
+      },
+      exhausted: {
+        admission_id: billingAdmissionId,
+        attempt_id: bill?.attempt_id,
+        credential_id: 'a',
+        provider_code: 'billing_exhausted',
+      },
+    })
+  } finally {
+    gate.release()
+    await outcome.catch(() => {})
+  }
+})
+
 test.each([
   'selected',
   'capacity recheck',

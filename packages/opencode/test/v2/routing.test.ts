@@ -7,6 +7,10 @@ import { SIGN_IN_REQUIRED_MESSAGE } from '@cortexkit/common-auth/routing-accesso
 import { setTestEnv } from '../../../core/test/env.ts'
 import { harness, row, withProviderHarness } from '../../../core/test/fakes.ts'
 import {
+  fakeFirstRosterClock,
+  gateFirstDiscovery,
+} from '../../../core/test/first-roster-fixture.ts'
+import {
   retiredBody,
   retiredChoice,
   retiredReport,
@@ -170,6 +174,13 @@ async function installedRouting(
   now?: () => number,
 ) {
   const { adapter } = await world(service, false, routingWaitTimer, now)
+  return installRoutingAdapter(adapter, kind)
+}
+
+async function installRoutingAdapter(
+  adapter: ReturnType<typeof createVaultAdapter>,
+  kind: 'primary' | 'title' = 'primary',
+) {
   const host = fakeHost([])
   const placeholder = `Bearer ${placeholderSecret(scope.providerID)}`
   const installation = await installOpenCode2Auth(host.ctx, adapter, {
@@ -223,6 +234,91 @@ async function installedRouting(
     },
   }
 }
+
+test('routing OC2 continues an empty paid key with the admission from the real list', async () => {
+  const rows = [row('a')]
+  const earlier = await harness(rows, 'opencode2')
+  rows.push(row('b'))
+  const h = await earlier.reopen()
+  const gate = await gateFirstDiscovery(h)
+  const clock = fakeFirstRosterClock()
+  const { calls, reports } = routing(async (call) => {
+    if (call === 1) return undefined
+    if (call === 2) return paidKeyChoice('account-a', 'a')
+    return paidKeyChoice('account-b', 'b')
+  }, true)
+  const host = await installRoutingAdapter(
+    createVaultAdapter({
+      entry: { ...fixtureEntries[0], service: 'deepseek' },
+      provider: 'fixture-a',
+      consumer: async () => h.consumer,
+      rateLimitMarks: new Map(),
+    }),
+  )
+  const sending = host.send()
+  try {
+    await Promise.race([clock.scheduled, sending])
+    expect(clock.pending()).toBe(1)
+    expect(h.consumer.snapshot()?.saved).toBe(true)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.request).toMatchObject({
+      account_continue_billing: true,
+      candidates: {
+        accounts: [{ account_id: 'account-a', credential_id: 'a' }],
+      },
+    })
+    expect(h.reads).toEqual([])
+    expect(host.sends).toEqual([])
+    gate.release()
+    const answer = await sending
+    const refusal = await answer(emptyBalance())
+    expect(refusal.status).toBe(402)
+    expect(await refusal.text()).toContain('Insufficient Balance')
+    expect(await host.retry(2, false)).toEqual({ retry: true, delay: 0 })
+    const answerSecond = await host.send()
+    expect(await (await answerSecond(new Response('served'))).text()).toBe(
+      'served',
+    )
+    expect(h.reads).toEqual(['a', 'b'])
+    expect(host.sends).toEqual(['Bearer secret-a-1', 'Bearer secret-b-1'])
+    expect(calls).toHaveLength(3)
+    const [saved, listed, continued] = calls.map(({ request }) => request)
+    expect(listed?.request_id).not.toBe(saved?.request_id)
+    expect(listed?.mode).toBeUndefined()
+    expect(listed).toMatchObject({
+      account_continue_billing: true,
+      candidates: {
+        accounts: [
+          { account_id: 'account-a', credential_id: 'a' },
+          { account_id: 'account-b', credential_id: 'b' },
+        ],
+      },
+    })
+    const bill = reports.find(
+      (report) => report.kind === 'billing' && report.status === 402,
+    )
+    expect(bill).toMatchObject({
+      billing_exhausted: true,
+      attempt_id: expect.any(String),
+    })
+    expect(continued).toMatchObject({
+      mode: 'continue',
+      after: listed?.request_id,
+      candidates: {
+        accounts: [{ account_id: 'account-b', credential_id: 'b' }],
+      },
+      exhausted: {
+        admission_id: billingAdmissionId,
+        attempt_id: bill?.attempt_id,
+        credential_id: 'a',
+        provider_code: 'billing_exhausted',
+      },
+    })
+  } finally {
+    gate.release()
+    await sending.catch(() => {})
+  }
+})
 
 test.each([
   'selected',

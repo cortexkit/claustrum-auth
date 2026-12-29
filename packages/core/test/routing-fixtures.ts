@@ -34,10 +34,15 @@ export function paidKeyChoice(account_id: string, credential_id: string) {
 }
 
 /** Use distinct `param` values to tell which key's refusal reaches the caller. */
-export function emptyBalance(param: string) {
+export function emptyBalance(param: string | null = null) {
   return Response.json(
     {
-      error: { message: 'Insufficient Balance', type: 'unknown_error', param },
+      error: {
+        message: 'Insufficient Balance',
+        type: 'unknown_error',
+        param,
+        code: 'invalid_request_error',
+      },
     },
     { status: 402 },
   )
