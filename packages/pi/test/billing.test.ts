@@ -262,6 +262,7 @@ for (const provider of ['deepseek', 'cerebras'] as const) {
         credential_id: `apikey:${provider}`,
         account_id: 'account-1',
         provider,
+        sign_in: { provider, auth_method: 'apikey' },
         model: 'sent-model',
         outcome: 'completed',
         status: 200,

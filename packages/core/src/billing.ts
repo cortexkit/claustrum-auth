@@ -4,6 +4,7 @@ import { watchServerSentEvents } from '@cortexkit/common-auth/opencode2'
 import {
   type BillingRequestKind,
   type BillingUsage,
+  billingSignIn,
   reportRouting,
   sessionCachePolicy,
 } from '@cortexkit/common-auth/routing-accessor'
@@ -364,6 +365,8 @@ export class BillingAttempt extends ResponseCompletion {
   ): void {
     if (this.reported) return
     this.reported = true
+    const provider = routingProviderName(this.provider)
+    const signIn = billingSignIn(this.receipt.rowFacts, provider)
     const warming = sessionCachePolicy(this.sessionId)?.keep_warm
     const implicit = this.entry.billing?.implicitCache
     const usage = finalizedUsage(
@@ -380,7 +383,8 @@ export class BillingAttempt extends ResponseCompletion {
       ...(this.receipt.accountIdentity
         ? { accountId: this.receipt.accountIdentity }
         : {}),
-      provider: routingProviderName(this.provider),
+      provider,
+      ...(signIn ? { signIn } : {}),
       model: this.model,
       outcome:
         this.failed || (status !== undefined && (status < 200 || status >= 300))
