@@ -97,6 +97,144 @@ async function serve({ host, vault, lastCore }: Started) {
   return { core, consumer }
 }
 
+async function send({ host }: Started, transport: Transport, id = provider) {
+  const authorization = `Bearer ${placeholderSecret(id)}`
+  if (transport === 'ws') {
+    const draft = await trigger(host, 'experimental.ws.handshake', {
+      ...scope(id),
+      url: `${socket}/v1/responses`,
+      headers: { authorization },
+    })
+    return draft.headers.authorization
+  }
+  const draft = await trigger(host, 'http.request', {
+    ...scope(id),
+    request: new Request(`${origin}/v1`, { headers: { authorization } }),
+  })
+  return draft.request.headers.get('authorization')
+}
+
+for (const transport of ['http', 'ws'] as const) {
+  for (const savedNeighbor of [false, true]) {
+    test(`OpenCode 2 keeps waiting for its first list past two seconds (${transport}, ${savedNeighbor ? 'only a neighbor has an enabled saved key' : 'no saved list'})`, async () => {
+      const other = 'fixture-b'
+      const options = savedNeighbor
+        ? {
+            table: [
+              entry,
+              { ...entry, service: other, ids: [other], hosts: table[1].hosts },
+            ],
+          }
+        : {}
+      let earlier: Started | undefined
+      if (savedNeighbor) {
+        earlier = await start(false, {
+          ...options,
+          rows: [row('a1'), row('b1', { providerIds: [other] })],
+        })
+        const { core } = await serve(earlier)
+        const consumer = core.consumers.get(other)
+        const route = consumer?.routingRows()[0]?.id
+        if (!consumer || !route) throw new Error('missing second provider')
+        await consumer.decline(route)
+        await earlier.stop()
+      }
+
+      const entered = Promise.withResolvers<void>()
+      const gate = Promise.withResolvers<void>()
+      const server = await start(false, {
+        ...options,
+        ...(earlier ? { reuseStateDir: earlier.dir } : {}),
+        rows: savedNeighbor
+          ? [row('a1'), row('b2', { providerIds: [other] })]
+          : [row('a1')],
+        beforeList: () => {
+          entered.resolve()
+          return gate.promise
+        },
+        beforeDispose: async () => gate.resolve(),
+      })
+      const clock = fakeFirstRosterClock()
+      let finished = false
+      const waiting = send(server, transport, savedNeighbor ? other : provider)
+        .then(
+          (header) => ({ header }),
+          (error: unknown) => ({ error }),
+        )
+        .finally(() => {
+          finished = true
+        })
+      try {
+        await entered.promise
+        if (savedNeighbor) {
+          const member = server.lastCore()?.consumers.get(other)
+          expect(member?.snapshot()?.saved).toBe(true)
+          expect(member?.routingRows()).toEqual([])
+          expect(await send(server, transport)).toBe('Bearer secret-a1-1')
+        }
+        clock.advance(2_001)
+        await new Promise((resolve) => setImmediate(resolve))
+        expect(finished).toBe(false)
+        expect(server.vault.reads).toEqual(savedNeighbor ? ['a1'] : [])
+        gate.resolve()
+        expect(await waiting).toEqual({
+          header: savedNeighbor ? 'Bearer secret-b2-1' : 'Bearer secret-a1-1',
+        })
+        expect(server.vault.reads).toEqual(
+          savedNeighbor ? ['a1', 'b2'] : ['a1'],
+        )
+      } finally {
+        gate.resolve()
+        await waiting
+      }
+    })
+  }
+
+  test(`OpenCode 2 serves a saved key, then waits for the real list on the next choice after it is gone (${transport})`, async () => {
+    const previous = await start(false)
+    await serve(previous)
+    await previous.stop()
+    const entered = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    const server = await start(false, {
+      reuseStateDir: previous.dir,
+      refuseAbsentKeys: true,
+      beforeList: () => {
+        entered.resolve()
+        return gate.promise
+      },
+      beforeDispose: async () => gate.resolve(),
+    })
+    try {
+      const first = send(server, transport)
+      await entered.promise
+      expect(await first).toBe('Bearer secret-a1-1')
+      expect(
+        server.lastCore()?.consumers.get(provider)?.snapshot()?.saved,
+      ).toBe(true)
+      server.vault.rows = [row('a2')]
+      expect(await refused(server, transport)).toEqual({
+        text: vaultRefusedText(provider),
+        logged: [],
+      })
+      expect(server.vault.reads).toEqual(['a1', 'a1'])
+      const clock = fakeFirstRosterClock()
+      const next = send(server, transport).then(
+        (header) => ({ header }),
+        (error: unknown) => ({ error }),
+      )
+      await Promise.race([clock.scheduled, next])
+      expect(clock.pending()).toBe(1)
+      expect(server.vault.reads).toEqual(['a1', 'a1'])
+      gate.resolve()
+      expect(await next).toEqual({ header: 'Bearer secret-a2-1' })
+      expect(server.vault.reads).toEqual(['a1', 'a1', 'a2'])
+    } finally {
+      gate.resolve()
+    }
+  })
+}
+
 for (const thalamus of [true, false])
   for (const transport of ['http', 'ws'] as const) {
     const where = `${transport}, ${thalamus ? 'under' : 'without'} Thalamus`
@@ -187,7 +325,7 @@ for (const thalamus of [true, false])
     })
 
     test(`a list that could not be saved (${where})`, async () => {
-      const server = await start(thalamus, { rows: [] })
+      const server = await start(thalamus)
       // A file where the plugin keeps its lists makes every save fail.
       await writeFile(path.join(server.dir, 'rosters'), '')
       expect(await refused(server, transport)).toEqual(other(unsavedText))

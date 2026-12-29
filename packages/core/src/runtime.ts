@@ -4,7 +4,7 @@ import {
   type ClaustrumDiscoveryHubOptions,
   type VaultRosterFile,
 } from '@cortexkit/common-auth/claustrum'
-import { rosterSources } from './first-roster.js'
+import { hasListedRoster, rosterSources } from './first-roster.js'
 import { hasVaultHost } from './host.js'
 import { type AccountLimits, createAccountLimits } from './limits.js'
 import {
@@ -41,6 +41,7 @@ export function createCoreWithTable(
   const hub = new ClaustrumDiscoveryHub({
     pluginId: 'claustrum-auth',
     ...hubOptions,
+    useSavedRoster: true,
     hostGeneration: facts.host,
     classifierInput: {
       // The classification rules, not the data: version 2 reads provider ids
@@ -62,19 +63,29 @@ export function createCoreWithTable(
   // could not write its file. `unsavedRosterCause` reads it to name why a
   // member holds no account list.
   const memberErrors = new Map<string, unknown>()
-  const consumers = new Map(
-    members.map((provider) => [
-      provider,
-      hub.member(provider, {
-        onError: (error) => memberErrors.set(provider, error),
-        onRoster: onRoster && ((roster) => onRoster(provider, roster)),
-      }),
-    ]),
-  )
   const active = async () =>
     hasVaultHost() || ((await options.isCustodyActive?.()) ?? true)
-  for (const consumer of consumers.values())
-    rosterSources.set(consumer, { hub, active })
+  const consumers = new Map(
+    members.map((provider) => {
+      const listeners = new Set<() => void>()
+      const consumer = hub.member(provider, {
+        onError: (error) => memberErrors.set(provider, error),
+        onRoster: (roster) => {
+          for (const listener of listeners) listener()
+          onRoster?.(provider, roster)
+        },
+      })
+      rosterSources.set(consumer, {
+        hub,
+        active,
+        onRoster(listener) {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+      })
+      return [provider, consumer] as const
+    }),
+  )
   const registries = new Map<string, Promise<AccountLimits>>()
   const limits = (provider: string) => {
     let current = registries.get(provider)
@@ -136,13 +147,13 @@ export async function unsavedRosterCause(
   provider: string,
 ): Promise<string | undefined> {
   const consumer = core.consumers.get(provider)
-  if (!consumer || consumer.snapshot()) return undefined
+  if (!consumer || hasListedRoster(consumer)) return undefined
   core.memberErrors.delete(provider)
   try {
     await core.hub.refresh()
   } catch (error) {
     return rosterFailureCause(error)
   }
-  if (consumer.snapshot()) return undefined
+  if (hasListedRoster(consumer)) return undefined
   return rosterFailureCause(core.memberErrors.get(provider))
 }

@@ -34,6 +34,9 @@ is active. It is a host-wide summary, not an account count.
 | `/claustrum accounts` | Accounts in routing order, including route ids |
 | `/claustrum refusals` | Refused vault rows and the count left to other plugins |
 
+If the plugin still has accounts from an earlier list, the accounts heading
+marks them as saved.
+
 ## Change account order
 
 ```text

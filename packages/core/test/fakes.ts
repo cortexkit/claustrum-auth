@@ -256,21 +256,19 @@ async function withTable(
     const id = entry.hosts[host]
     return id ? [id] : []
   })
-  const core = createTestCore(
-    {
-      stateDir: dir,
-      tokenPath,
-      connect: async () => client,
-      isCustodyActive: () => active,
-      now,
-      facts: {
-        host,
-        catalog,
-        integrations: Object.fromEntries(catalog.map((id) => [id, id])),
-      },
+  const coreOptions: Parameters<typeof createTestCore>[0] = {
+    stateDir: dir,
+    tokenPath,
+    connect: async () => client,
+    isCustodyActive: () => active,
+    now,
+    facts: {
+      host,
+      catalog,
+      integrations: Object.fromEntries(catalog.map((id) => [id, id])),
     },
-    table,
-  )
+  }
+  const core = createTestCore(coreOptions, table)
   const close = async () => {
     await options?.beforeDispose?.()
     await core.disposeLimits()
@@ -287,6 +285,17 @@ async function withTable(
     reports,
     client,
     close,
+    async reopen() {
+      await close()
+      const next = createTestCore(coreOptions, table)
+      afterThisTest(async () => {
+        await next.disposeLimits()
+        await next.hub.dispose()
+      })
+      const consumer = next.consumers.get(firstMember)
+      if (!consumer) throw new Error(`missing ${firstMember} member`)
+      return { ...next, consumer, client, reads }
+    },
     dir,
     // The material the fake vault serves for a row at its current version.
     secretOf: (credentialId: string) => `secret-${credentialId}-${version}`,

@@ -38,6 +38,29 @@ test('vault menu shows ordered accounts, classification refusals, watch and prov
   expect(h.reads).toEqual([])
 })
 
+test('the accounts view labels a saved roster after refresh fails', async () => {
+  const previous = await harness([row('a')])
+  const h = await previous.reopen()
+  h.client.listScoped = async () => {
+    throw Object.assign(new Error('offline'), { code: 'ECONNREFUSED' })
+  }
+  const text = await vaultMenuText(
+    {
+      ...h,
+      authority: async () => 'vault',
+      providerStatus: () => 'owned',
+    },
+    'accounts',
+  )
+  expect(h.consumer.snapshot()?.saved).toBe(true)
+  expect(text).toContain(
+    'Accounts (routing order; includes accounts saved earlier):',
+  )
+  expect(text).toContain('fixture-a: 1 vault account(s)')
+  expect(text).toContain(h.consumer.routingRows()[0]?.id ?? 'missing route')
+  expect(h.reads).toEqual([])
+})
+
 test('reorder commits the requested complete order and refuses incomplete or unknown orders', async () => {
   const h = await harness([row('first'), row('second')])
   const options = {

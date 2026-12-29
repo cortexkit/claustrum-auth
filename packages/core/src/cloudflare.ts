@@ -15,11 +15,10 @@ export const cloudflareAccountVariable = 'CLOUDFLARE_ACCOUNT_ID'
 export function listedAccountIds(
   consumer: Pick<ServingConsumer, 'routingRows' | 'snapshot'> | undefined,
 ): string[] {
+  const roster = consumer?.snapshot?.()
+  if (!roster || roster.saved) return []
   const listed = new Map(
-    (consumer?.snapshot?.()?.rows ?? []).map((row) => [
-      row.routeId,
-      row.accountIdentity,
-    ]),
+    roster.rows.map((row) => [row.routeId, row.accountIdentity]),
   )
   return (consumer?.routingRows() ?? []).flatMap((row) => {
     const account = listed.get(row.id)

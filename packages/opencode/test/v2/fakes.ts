@@ -323,6 +323,8 @@ export interface FakeVault {
 export async function startServer(
   options: {
     rows?: ScopedInventoryRow[]
+    reuseStateDir?: string
+    refuseAbsentKeys?: boolean
     catalog?: readonly CatalogRecord[]
     offline?: boolean
     mode?: 'vault' | 'local'
@@ -347,7 +349,8 @@ export async function startServer(
 ) {
   const scratch = scratchRoot()
   await mkdir(scratch, { recursive: true })
-  const dir = await mkdtemp(path.join(scratch, 'opencode2-'))
+  const dir =
+    options.reuseStateDir ?? (await mkdtemp(path.join(scratch, 'opencode2-')))
   // Arm this test's cleanup before tracking the folder: the leak check
   // above must not see the folder this test just created.
   let closeServer: (() => void | Promise<void>) | undefined
@@ -360,11 +363,11 @@ export async function startServer(
       try {
         await closeServer?.()
       } finally {
-        await removeScratch(dir)
+        if (!options.reuseStateDir) await removeScratch(dir)
       }
     }
   })
-  liveDirs.add(dir)
+  if (!options.reuseStateDir) liveDirs.add(dir)
   options.clock?.mark('scratch folder')
   const tokenPath = path.join(dir, 'token.json')
   const writeStarted = performance.now()
@@ -419,6 +422,11 @@ export async function startServer(
     async getScoped({ credentialId }) {
       vault.reads.push(credentialId)
       if (vault.offline) throw unreachable()
+      if (
+        options.refuseAbsentKeys &&
+        !vault.rows.some((row) => row.id === credentialId)
+      )
+        throw new ClaustrumCredentialError('not_found', 'permanent', 'gone')
       if (vault.refreshFailures > 0) {
         vault.refreshFailures--
         throw new ClaustrumCredentialError(

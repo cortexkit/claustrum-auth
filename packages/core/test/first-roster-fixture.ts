@@ -8,6 +8,7 @@ export function fakeTimers() {
   const scheduled = Promise.withResolvers<void>()
   const timers = new Map<object, { at: number; run: () => void }>()
   return {
+    now: () => now,
     schedule(run: () => void, ms: number) {
       const key = {}
       timers.set(key, { at: now + ms, run })
@@ -30,17 +31,27 @@ export function fakeTimers() {
 }
 
 export function fakeFirstRosterClock() {
-  const original = firstRosterClock.schedule
+  const original = { ...firstRosterClock }
   const timers = fakeTimers()
   firstRosterClock.schedule = timers.schedule
+  firstRosterClock.now = timers.now
   onTestFinished(() => {
-    firstRosterClock.schedule = original
+    Object.assign(firstRosterClock, original)
   })
   return timers
 }
 
 export async function gateFirstDiscovery(
-  h: Awaited<ReturnType<typeof harness>>,
+  h: Pick<Awaited<ReturnType<typeof harness>>, 'client' | 'hub'>,
+) {
+  const gate = holdFirstDiscovery(h)
+  const discovery = h.hub.refresh()
+  await gate.started
+  return { ...gate, discovery }
+}
+
+export function holdFirstDiscovery(
+  h: Pick<Awaited<ReturnType<typeof harness>>, 'client'>,
 ) {
   const started = Promise.withResolvers<void>()
   const gate = Promise.withResolvers<void>()
@@ -50,7 +61,6 @@ export async function gateFirstDiscovery(
     await gate.promise
     return list(...args)
   }
-  const discovery = h.hub.refresh()
-  await started.promise
-  return { discovery, release: () => gate.resolve() }
+  onTestFinished(() => gate.resolve())
+  return { started: started.promise, release: () => gate.resolve() }
 }

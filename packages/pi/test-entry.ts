@@ -4,7 +4,10 @@
 import '../core/test/routing-preload.ts'
 import { subscribe } from 'node:diagnostics_channel'
 import { appendFileSync, mkdirSync, rmSync } from 'node:fs'
-import type { ClaustrumScopedClient } from '@cortexkit/common-auth/claustrum'
+import {
+  ClaustrumCredentialError,
+  type ClaustrumScopedClient,
+} from '@cortexkit/common-auth/claustrum'
 import { createLogger, initLogger } from '@cortexkit/common-auth/logger'
 import type { Provider } from '@earendil-works/pi-ai'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
@@ -134,6 +137,8 @@ async function call(op: string, body?: unknown) {
   if (response.status === 503) throw new VaultDown('fake vault offline')
   if (!response.ok) {
     const { code } = (await response.json()) as { code: string }
+    if (code === 'not_found')
+      throw new ClaustrumCredentialError(code, 'permanent', 'gone')
     throw Object.assign(new Error(`fake vault refused: ${code}`), { code })
   }
   return response.json()

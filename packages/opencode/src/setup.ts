@@ -5,6 +5,7 @@ import {
   command,
   createCore,
   type Host,
+  hasListedRoster,
   hasVaultHost,
   opencodeEnrollment,
   type ProviderEntry,
@@ -185,7 +186,10 @@ export async function runClaustrumSetup(
           reach = built.hub.grantReach()
           withRows = new Set(
             [...built.consumers]
-              .filter(([, consumer]) => consumer.routingRows().length)
+              .filter(
+                ([, consumer]) =>
+                  hasListedRoster(consumer) && consumer.routingRows().length,
+              )
               .map(([id]) => id),
           )
         } catch {

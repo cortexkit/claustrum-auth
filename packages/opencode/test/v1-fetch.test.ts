@@ -1,10 +1,12 @@
 import { expect, test } from 'bun:test'
 import { writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { ClaustrumCredentialError } from '@cortexkit/common-auth/claustrum'
 import { harness, row } from '../../core/test/fakes.ts'
 import {
   fakeFirstRosterClock,
   gateFirstDiscovery,
+  holdFirstDiscovery,
 } from '../../core/test/first-roster-fixture.ts'
 import { fixtureEntries } from '../../core/test-entry.ts'
 import { providerFetch } from '../src/v1/fetch.ts'
@@ -26,6 +28,95 @@ function request(signal?: AbortSignal) {
     signal,
     duplex: 'half',
   } as RequestInit)
+}
+
+test('OpenCode 1 serves a saved key installed during the first-list wait', async () => {
+  const earlier = await harness([row('a')])
+  const h = await earlier.reopen()
+  const gate = holdFirstDiscovery(h)
+  const clock = fakeFirstRosterClock()
+  const sent: (string | null)[] = []
+  const fetch = providerFetch({
+    provider,
+    entry: fixtureEntries[0],
+    consumer: h.consumer,
+    limits: () => h.limits(provider),
+    envNames: async () => [],
+    env: () => ({}),
+    transport: async (input) => {
+      sent.push(new Request(input).headers.get('authorization'))
+      return new Response('ok')
+    },
+  })
+  const response = fetch(request())
+  try {
+    await gate.started
+    expect(await (await response).text()).toBe('ok')
+    expect(h.consumer.snapshot()?.saved).toBe(true)
+    expect(h.reads).toEqual(['a'])
+    expect(sent).toEqual(['Bearer secret-a-1'])
+    expect(clock.pending()).toBe(0)
+  } finally {
+    gate.release()
+    await response.catch(() => {})
+  }
+  await h.hub.refresh()
+  expect(h.consumer.snapshot()?.saved).not.toBe(true)
+})
+
+for (const replacement of [true, false]) {
+  test(`OpenCode 1 chooses once from the real list after a saved key is gone (${replacement ? 'with' : 'without'} replacement)`, async () => {
+    const rows = [row('gone')]
+    const earlier = await harness(rows)
+    rows.splice(0, 1, ...(replacement ? [row('new')] : []))
+    const get = earlier.client.getScoped.bind(earlier.client)
+    earlier.client.getScoped = async (input) => {
+      if (input.credentialId !== 'gone') return get(input)
+      earlier.reads.push(input.credentialId)
+      throw new ClaustrumCredentialError('not_found', 'permanent', 'gone')
+    }
+    const h = await earlier.reopen()
+    const gate = await gateFirstDiscovery(h)
+    const clock = fakeFirstRosterClock()
+    const sent: (string | null)[] = []
+    let rediscoveries = 0
+    const fetch = providerFetch({
+      provider,
+      entry: fixtureEntries[0],
+      consumer: h.consumer,
+      limits: () => h.limits(provider),
+      envNames: async () => [],
+      env: () => ({}),
+      discover: async () => {
+        rediscoveries++
+        return 'listed'
+      },
+      transport: async (input) => {
+        sent.push(new Request(input).headers.get('authorization'))
+        return new Response('ok')
+      },
+    })
+    const outcome = fetch(url, { headers: request().headers }).then(
+      async (reply) => ({ body: await reply.text() }),
+      (error: unknown) => ({ error }),
+    )
+    try {
+      await Promise.race([clock.scheduled, outcome])
+      expect(clock.pending()).toBe(1)
+      expect(h.reads).toEqual(['gone'])
+      expect(sent).toEqual([])
+      gate.release()
+      expect(await outcome).toMatchObject(
+        replacement ? { body: 'ok' } : { error: { code: 'no-vault-account' } },
+      )
+      expect(h.reads).toEqual(replacement ? ['gone', 'new'] : ['gone'])
+      expect(sent).toEqual(replacement ? ['Bearer secret-new-1'] : [])
+      expect(rediscoveries).toBe(0)
+    } finally {
+      gate.release()
+      await outcome
+    }
+  })
 }
 
 for (const outcome of ['landed', 'deadline', 'aborted'] as const) {

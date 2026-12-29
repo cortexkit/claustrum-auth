@@ -14,6 +14,7 @@ import {
   type createCore,
   createFetch,
   hasBillingAccessor,
+  hasListedRoster,
   initialActivation,
   isCatalogTrustRefusal,
   isCertificateRefusal,
@@ -794,7 +795,10 @@ class PiRuntime {
 
   routable(served: Served) {
     try {
-      return served.consumer.routingRows().length > 0
+      return (
+        hasListedRoster(served.consumer) &&
+        served.consumer.routingRows().length > 0
+      )
     } catch {
       return false
     }

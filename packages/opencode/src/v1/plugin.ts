@@ -5,6 +5,7 @@ import {
   cloudflareAccountVariable,
   cloudflareProvider,
   command,
+  hasListedRoster,
   hasVaultHost,
   listedAccountIds,
   opencodeEnrollment,
@@ -174,7 +175,7 @@ export async function opencode1Hosts(
   const routableRows = (provider: string) => {
     const consumer = core.consumers.get(provider)
     return {
-      routable: !!consumer?.routingRows().length,
+      routable: hasListedRoster(consumer) && !!consumer?.routingRows().length,
       accountId: listedAccountIds(consumer)[0],
     }
   }

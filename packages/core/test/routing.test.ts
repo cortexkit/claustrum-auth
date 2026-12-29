@@ -13,6 +13,10 @@ import {
   withProviderHarness,
 } from './fakes.ts'
 import {
+  fakeFirstRosterClock,
+  gateFirstDiscovery,
+} from './first-roster-fixture.ts'
+import {
   retiredBody,
   retiredChoice,
   retiredReport,
@@ -21,6 +25,93 @@ import { testTiming, withTestTiming } from './phase-timing.ts'
 import { platformModels } from './platform-wire.ts'
 import { installRoutingAccessor } from './routing-accessor-fixture.ts'
 import { routing } from './routing-fixtures.ts'
+
+for (const outcome of [
+  'new-account',
+  'same-accounts',
+  'explicit-refusal',
+] as const) {
+  test(`routing with saved candidates only asks again for a changed real list (${outcome})`, async () => {
+    const rows = [row('a')]
+    const earlier = await harness(rows)
+    if (outcome === 'new-account') rows.push(row('b'))
+    const h = await earlier.reopen()
+    const gate = await gateFirstDiscovery(h)
+    const clock = fakeFirstRosterClock()
+    const { calls } = routing(async () =>
+      outcome === 'explicit-refusal'
+        ? {
+            refused: {
+              code: 'account_selection_refused',
+              routing_code: 'auth_required',
+            },
+          }
+        : { account_id: 'account-b' },
+    )
+    const sends: (string | null)[] = []
+    const fetch = createFetch({
+      entry: fixtureEntries[0],
+      placeholder,
+      consumer: h.consumer,
+      routing: {
+        sessionId: 'session',
+        modelId: 'model',
+        provider: 'fixture-a',
+      },
+      fetch: async (input) => {
+        sends.push(new Request(input).headers.get('authorization'))
+        return new Response('ok')
+      },
+    })
+    const result = fetch('https://fixture.invalid', { headers: bearer }).then(
+      async (reply) => ({ body: await reply.text() }),
+      (error: unknown) => ({ error }),
+    )
+    try {
+      await Promise.race([clock.scheduled, result])
+      expect(calls).toHaveLength(1)
+      expect(calls[0]?.request.candidates).toMatchObject({
+        accounts: [{ account_id: 'account-a', credential_id: 'a' }],
+      })
+      expect(h.reads).toEqual([])
+      expect(sends).toEqual([])
+      if (outcome === 'explicit-refusal') {
+        expect(await result).toMatchObject({
+          error: { code: 'routing-no-key' },
+        })
+      } else {
+        expect(clock.pending()).toBe(1)
+        gate.release()
+        expect(await result).toMatchObject(
+          outcome === 'new-account'
+            ? { body: 'ok' }
+            : { error: { code: 'routing-no-answer' } },
+        )
+      }
+      if (outcome === 'new-account') {
+        expect(calls).toHaveLength(2)
+        expect(calls[1]?.request.request_id).not.toBe(
+          calls[0]?.request.request_id,
+        )
+        expect(calls[1]?.request.candidates).toMatchObject({
+          accounts: [
+            { account_id: 'account-a', credential_id: 'a' },
+            { account_id: 'account-b', credential_id: 'b' },
+          ],
+        })
+        expect(h.reads).toEqual(['b'])
+        expect(sends).toEqual(['Bearer secret-b-1'])
+      } else {
+        expect(calls).toHaveLength(1)
+        expect(h.reads).toEqual([])
+        expect(sends).toEqual([])
+      }
+    } finally {
+      gate.release()
+      await result
+    }
+  })
+}
 
 const backoffNow = Date.UTC(2026, 0, 1)
 

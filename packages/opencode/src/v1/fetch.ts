@@ -17,6 +17,7 @@ import { placeholderFor } from './placeholder.js'
 // Shared internally with the core, without adding a public error code. Only
 // an exhausted first-roster deadline suppresses the on-demand discovery.
 const firstRosterTimeout = Symbol.for('claustrum-auth:first-roster-timeout')
+const rosterChoiceUsed = Symbol.for('claustrum-auth:roster-choice-used')
 
 // The refusals for want of a usable key, which another discovery may change.
 const discoverable = new Set([
@@ -178,6 +179,7 @@ export function providerFetch(options: ProviderFetchOptions): CoreFetch {
         !(error instanceof ClaustrumRefusal) ||
         !discoverable.has(error.code) ||
         error.cause === firstRosterTimeout ||
+        error.cause === rosterChoiceUsed ||
         !options.discover
       )
         throw error
@@ -199,9 +201,13 @@ export function providerFetch(options: ProviderFetchOptions): CoreFetch {
         )
       // A list that arrived only now is asked again even when it is empty, so
       // the refusal names a missing key instead of a missing list.
-      const listed =
-        error.code.startsWith('roster-') && options.consumer.snapshot?.()
-      if (replayable && (listed || options.consumer.routingRows().length))
+      const roster = options.consumer.snapshot?.()
+      if (
+        replayable &&
+        !roster?.saved &&
+        ((error.code.startsWith('roster-') && roster) ||
+          options.consumer.routingRows().length)
+      )
         return await attempt(input, init)
       throw error
     }

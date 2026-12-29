@@ -1,4 +1,6 @@
 import { expect, test } from 'bun:test'
+import { readFile } from 'node:fs/promises'
+import { hostEnrollmentPaths } from '@cortexkit/common-auth/claustrum'
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -7,8 +9,8 @@ import { setTestEnv } from '../../core/test/env.ts'
 import { harness, row } from '../../core/test/fakes.ts'
 import { fakeFirstRosterClock } from '../../core/test/first-roster-fixture.ts'
 import { installVaultHost } from '../../core/test/host.ts'
-import { createTestCore } from '../../core/test-entry.ts'
-import { createPiExtension } from '../src/extension.ts'
+import { createTestCore, fixtureEntries } from '../../core/test-entry.ts'
+import { createPiExtension, placeholderKey } from '../src/extension.ts'
 import { emptyRegistry } from './fake-registry.ts'
 import { agentDir, until } from './harness.ts'
 import { waitForPlaceholder } from './scenario.ts'
@@ -20,6 +22,7 @@ const provider = 'fixture-a'
 async function modelsPi(
   options: {
     hosted?: boolean
+    saved?: boolean
     rows?: ReturnType<typeof row>[]
     beforeList?: () => Promise<void>
     beforeRefresh?: (allowNetwork: boolean | undefined) => Promise<void>
@@ -32,11 +35,6 @@ async function modelsPi(
   const list = h.client.listScoped.bind(h.client)
   const events: string[] = []
   const notices: [string, string][] = []
-  h.client.listScoped = async (...args) => {
-    events.push('discovery')
-    await options.beforeList?.()
-    return list(...args)
-  }
   if (hosted) installVaultHost(h.client)
   else setTestEnv('CORTEXKIT_VAULT_HOST', undefined)
   const agent = await agentDir({
@@ -45,17 +43,47 @@ async function modelsPi(
     ...(!hosted ? { flags: { [provider]: { consented: true } } } : {}),
   })
   setTestEnv('PI_CODING_AGENT_DIR', agent.agent)
+  if (options.saved) {
+    const earlier = createTestCore({
+      facts: { host: 'pi', catalog: [provider] },
+      stateDir: agent.state,
+      tokenPath: hostEnrollmentPaths({ stateDir: agent.state, host: 'pi' })
+        .tokenPath,
+      connect: async () => h.client,
+    })
+    try {
+      await earlier.hub.refresh()
+    } finally {
+      await earlier.hub.dispose()
+    }
+  }
+  h.client.listScoped = async (...args) => {
+    events.push('discovery')
+    await options.beforeList?.()
+    return list(...args)
+  }
   const handlers: Record<
     string,
     (event: unknown, ctx: unknown) => Promise<void>
   > = {}
+  let stream:
+    | ((
+        model: unknown,
+        context: unknown,
+        options: unknown,
+      ) => AsyncIterable<unknown>)
+    | undefined
   const pi = {
     on(name: string, handler: (event: unknown, ctx: unknown) => Promise<void>) {
       handlers[name] = handler
     },
     registerCommand() {},
-    registerProvider(_provider: string, config: { models?: unknown[] }) {
+    registerProvider(
+      id: string,
+      config: { models?: unknown[]; streamSimple?: typeof stream },
+    ) {
       events.push(config.models ? 'owned registration' : 'registration')
+      if (id === provider) stream = config.streamSimple
     },
   } as unknown as ExtensionAPI
   const ctx = {
@@ -83,14 +111,15 @@ async function modelsPi(
   let runtimeCore: ReturnType<typeof createTestCore> | undefined
   let syncs = 0
   createPiExtension({
+    ...(options.saved ? { table: [fixtureEntries[0]] } : {}),
     createCore(built) {
       const core = createTestCore({ ...built, connect: async () => h.client })
       const consumer = core.consumers.get(provider)
       if (!consumer) throw new Error(`Missing ${provider} consumer`)
-      const routingRows = consumer.routingRows.bind(consumer)
-      consumer.routingRows = () => {
+      const snapshot = consumer.snapshot.bind(consumer)
+      consumer.snapshot = () => {
         syncs++
-        return routingRows()
+        return snapshot()
       }
       runtimeCore = core
       return core
@@ -103,6 +132,31 @@ async function modelsPi(
     notices,
     start: () => handlers.session_start?.({}, ctx),
     stop: () => handlers.session_shutdown?.({}, ctx),
+    saved: () => runtimeCore?.consumers.get(provider)?.snapshot()?.saved,
+    async send() {
+      if (!stream) throw new Error('Pi did not install the provider stream')
+      const sent: (string | null)[] = []
+      for await (const _event of stream(
+        {
+          provider,
+          id: 'm',
+          api: 'openai-completions',
+          baseUrl: 'https://fixture.invalid/v1',
+          input: ['text'],
+          output: ['text'],
+        },
+        { messages: [] },
+        {
+          apiKey: placeholderKey(provider),
+          fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+            sent.push(new Request(input, init).headers.get('authorization'))
+            return new Response('not a stream')
+          },
+        },
+      )) {
+      }
+      return sent
+    },
     async changeRoster(...next: ReturnType<typeof row>[]) {
       if (!runtimeCore) throw new Error('Pi did not start')
       rows.splice(0, rows.length, ...next)
@@ -337,6 +391,45 @@ test('hosted Pi pairs pending with ready at the first-roster deadline even if di
       [pending, 'info'],
       [ready, 'info'],
     ])
+  } finally {
+    list.resolve()
+    await pi.stop()
+  }
+})
+
+test('hosted Pi routes a saved key but the deadline unblocks models independently of the saved list', async () => {
+  const clock = fakeFirstRosterClock()
+  const entered = Promise.withResolvers<void>()
+  const list = Promise.withResolvers<void>()
+  const pi = await modelsPi({
+    saved: true,
+    rows: [row('saved')],
+    beforeList: () => {
+      entered.resolve()
+      return list.promise
+    },
+  })
+  try {
+    await pi.start()
+    await entered.promise
+    expect(pi.saved()).toBe(true)
+    expect(await pi.send()).toEqual(['Bearer secret-saved-1'])
+    expect(pi.notices).toEqual([[pending, 'info']])
+    expect(pi.events).not.toContain('owned registration')
+    expect(JSON.parse(await readFile(pi.agent.authPath, 'utf8'))).toEqual({})
+    clock.advance(2_000)
+    await until(() => pi.notices.length >= 2)
+    expect(pi.notices).toEqual([
+      [pending, 'info'],
+      [ready, 'info'],
+    ])
+    expect(pi.saved()).toBe(true)
+    expect(pi.events).not.toContain('owned registration')
+    expect(JSON.parse(await readFile(pi.agent.authPath, 'utf8'))).toEqual({})
+    list.resolve()
+    await waitForPlaceholder(pi.agent.authPath, provider)
+    expect(pi.saved()).not.toBe(true)
+    expect(pi.events).toContain('owned registration')
   } finally {
     list.resolve()
     await pi.stop()

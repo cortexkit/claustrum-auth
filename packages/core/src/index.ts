@@ -35,7 +35,14 @@ export {
 } from './cloudflare.js'
 export type { CoreFetch, FetchOptions } from './fetch.js'
 export { createFetch, maxBodyBytes } from './fetch.js'
-export { waitForFirstRoster, waitForRosterDiscovery } from './first-roster.js'
+export {
+  firstRosterChoice,
+  hasListedRoster,
+  isGoneRoute,
+  waitForFirstRoster,
+  waitForRosterDiscovery,
+  waitForSavedRosterOrDiscovery,
+} from './first-roster.js'
 export { hasVaultHost } from './host.js'
 export type {
   AccountLimits,
@@ -87,6 +94,7 @@ export {
   hasVaultRoutingAccessor,
   reportRoutedBackoff,
   reportRoutedBalance,
+  retryRosterChoice,
   routedCompletion,
   routingDeclinedText,
   routingNoAnswerText,

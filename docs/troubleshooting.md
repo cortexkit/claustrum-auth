@@ -128,9 +128,9 @@ OpenCode 2 distinguishes these cases:
 
 > claustrum-auth plugin: the Claustrum vault no longer serves this account for deepseek; it was disabled, removed or changed after the plugin read it. Nothing was sent. Sign in with "Claustrum vault (claustrum-auth plugin)" again to pick up the vault's current accounts, or switch deepseek back to your own key.
 
-The first and the last mean that no key is there for the provider: the vault has
-listed its keys and none is usable, or it has withdrawn the one the request was
-going to use. Pi and OpenCode 1 say the same in their own words. A key that the
+The first means the vault listed its keys and none is usable. The last means
+the vault no longer serves the selected account. Pi and OpenCode 1 say the
+same in their own words. A key that the
 vault marks as needing a new sign-in, because the provider refused it, counts as
 one more such case. So does a request for which Thalamus routing knows no working
 key.
@@ -148,7 +148,15 @@ them, with and without Thalamus:
 
 > The vault hasn't listed its keys yet. Send the message again in a moment.
 
-The vault's first key list took longer than two seconds or was refused.
+At startup the plugin can route a request using an enabled key from an earlier
+list. The vault still checks that exact key before anything is sent. Sign-in,
+activation, and discovery of providers and models still use the real list.
+
+This refusal means the vault's first list took longer than two seconds or was
+refused, and the request could not be served from the saved list. If the vault
+has removed a saved key, OpenCode 1 and Pi can choose once from the real list
+before sending. On OpenCode 2, send the message again: the next request waits
+for the real list instead of choosing the withdrawn saved key.
 
 > The vault's key list for deepseek couldn't be saved on this computer, so nothing was sent. Send the message again in a moment.
 

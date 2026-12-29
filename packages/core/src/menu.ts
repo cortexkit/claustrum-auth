@@ -96,10 +96,17 @@ export async function vaultMenuText(
     }
   }
   if (!verb || verb === 'accounts') {
-    status.push('Accounts (routing order):')
-    for (const [provider, consumer] of options.consumers) {
-      const roster = consumer.snapshot()
-      const rows = vaultOn ? (roster?.rows ?? []) : []
+    const accounts = [...options.consumers].map(
+      ([provider, consumer]) =>
+        [provider, vaultOn ? consumer.snapshot() : undefined] as const,
+    )
+    status.push(
+      accounts.some(([, roster]) => roster?.saved)
+        ? 'Accounts (routing order; includes accounts saved earlier):'
+        : 'Accounts (routing order):',
+    )
+    for (const [provider, roster] of accounts) {
+      const rows = roster?.rows ?? []
       status.push(`${provider}: ${rows.length} vault account(s)`)
       for (const [index, row] of rows.entries()) {
         const declined = isDeclined(

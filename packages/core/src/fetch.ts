@@ -12,8 +12,12 @@ import { hasBalanceRule } from './balance.js'
 import { type BillingAttempt, observeBillingResponse } from './billing.js'
 import { type CatalogTrust, sharedCatalogTrust } from './catalog-trust.js'
 import { certificateRefusal } from './certificates.js'
-import { waitForFirstRoster } from './first-roster.js'
-import { limitFromReply, limitRefusal } from './limits.js'
+import {
+  firstRosterChoice,
+  isGoneRoute,
+  rosterChoiceUsed,
+} from './first-roster.js'
+import { type AccountLimits, limitFromReply, limitRefusal } from './limits.js'
 import {
   ClaustrumAuthError,
   checkApi,
@@ -27,6 +31,7 @@ import {
   checkRoutedModelRetired,
   reportRoutedBackoff,
   reportRoutedBalance,
+  retryRosterChoice,
   routedCompletion,
   selectRoutedKey,
 } from './routing.js'
@@ -119,7 +124,8 @@ export function createFetch(options: FetchOptions): CoreFetch {
     // (Node's undici) `new Request(request, { body: null })` takes the body
     // over instead of dropping it, so no request is derived from this one.
     const body = await bufferBody(request)
-    await waitForFirstRoster(options.consumer, signal)
+    const choice = firstRosterChoice(options.consumer, signal)
+    await choice.wait()
     const limits = options.limits ? await options.limits() : undefined
     const template = {
       method: request.method,
@@ -129,6 +135,23 @@ export function createFetch(options: FetchOptions): CoreFetch {
     const tried = new Set<string>()
     let routedAttempt = false
     const rejected = new Set<string>()
+    const gone = new Set<string>()
+    let hasSent = false
+    const recoverRoute = async (
+      error: unknown,
+      route: string,
+      fromSaved: boolean,
+    ) => {
+      if (
+        hasSent ||
+        !fromSaved ||
+        !isGoneRoute(error) ||
+        !(await choice.retry())
+      )
+        return false
+      gone.add(route)
+      return true
+    }
     const secrets: string[] = []
     let redirectBilling:
       | { receipt: ClaustrumScopedAttempt; status: number }
@@ -175,12 +198,14 @@ export function createFetch(options: FetchOptions): CoreFetch {
               blockers,
             }
           })
-      return rows.map((row) => ({
-        ...row,
-        admitted: row.admitted && !rejected.has(row.account.accountId),
-        placementEligible:
-          row.placementEligible && !tried.has(row.account.accountId),
-      }))
+      return rows
+        .filter((row) => !gone.has(row.account.accountId))
+        .map((row) => ({
+          ...row,
+          admitted: row.admitted && !rejected.has(row.account.accountId),
+          placementEligible:
+            row.placementEligible && !tried.has(row.account.accountId),
+        }))
     }
     const decide = (
       phase: 'pre-send' | 'after-limit',
@@ -216,11 +241,14 @@ export function createFetch(options: FetchOptions): CoreFetch {
       return decision
     }
     try {
-      for (;;) {
+      selection: for (;;) {
         signal.throwIfAborted()
         if (routedAttempt && pending && !pending.parsed)
           return await redactResponse(pending.response, secrets)
+        const fromSaved = options.consumer.snapshot?.()?.saved === true
         const rows = await candidates()
+        if (!hasSent && fromSaved && !rows.length && (await choice.retry()))
+          continue
         const ownDecision = pending
           ? decide(
               'after-limit',
@@ -253,11 +281,13 @@ export function createFetch(options: FetchOptions): CoreFetch {
           options.routing?.provider ?? options.entry.service,
           options.routing?.modelId ?? '',
           options.routing?.sessionId,
-          new Set([...tried, ...rejected]),
+          new Set([...tried, ...rejected, ...gone]),
           nextRoute,
           signal,
           options.routing?.step,
+          hasSent ? undefined : choice,
         )
+        if (routed === retryRosterChoice) continue
         routedAttempt = routed !== undefined
         const routedId = routed?.routeId
         // Keep a failed provider response readable until a replacement send
@@ -283,22 +313,33 @@ export function createFetch(options: FetchOptions): CoreFetch {
         if (initial.action !== 'reroute')
           throw new Error('claustrum-auth: unsupported limit action')
         const route = initial.account.accountId
-        if (!routed && limits && !(await limits.beforeDispatch(route))) {
-          rejected.add(route)
-          continue
-        }
-        if (!routed && limits) {
+        let observation: ReturnType<AccountLimits['observe']> | undefined
+        try {
+          if (!routed && limits && !(await limits.beforeDispatch(route))) {
+            rejected.add(route)
+            continue
+          }
           if (
+            fromSaved &&
+            !options.consumer.routingRows().some((row) => row.id === route)
+          )
+            throw new ClaustrumAuthError('route-gone')
+          if (
+            !routed &&
+            limits &&
             !(await candidates()).find((row) => row.account.accountId === route)
               ?.ready
           )
             continue
+          observation = limits?.observe(route)
+        } catch (error) {
+          if (await recoverRoute(error, route, fromSaved)) continue
+          throw error
         }
         await pending?.response.body?.cancel().catch(() => {})
         pending = undefined
         tried.add(route)
         const previousMark = rateLimitMarks.get(route)
-        const observation = limits?.observe(route)
         let target = url
         let method = template.method
         let bytes = body
@@ -344,6 +385,7 @@ export function createFetch(options: FetchOptions): CoreFetch {
             try {
               const startedAtMs = now()
               sentAt = startedAtMs
+              hasSent = true
               const reply = await options.fetch(outbound)
               if (
                 options.billing &&
@@ -376,10 +418,15 @@ export function createFetch(options: FetchOptions): CoreFetch {
               )
             }
           }
-          response = await options.consumer.send(route, dispatch, {
-            site: 'claustrum-auth',
-            signal,
-          })
+          try {
+            response = await options.consumer.send(route, dispatch, {
+              site: 'claustrum-auth',
+              signal,
+            })
+          } catch (error) {
+            if (await recoverRoute(error, route, fromSaved)) continue selection
+            throw error
+          }
           signal.throwIfAborted()
           // Anthropic's dedicated key header must not travel on a redirect.
           if (placed === 'x-api-key') break
@@ -503,7 +550,10 @@ export function createFetch(options: FetchOptions): CoreFetch {
           .billing?.(redirectBilling.receipt)
           ?.end(false, false, redirectBilling.status)
       await pending?.response.body?.cancel().catch(() => {})
-      throw redactError(error, secrets)
+      const refusal = redactError(error, secrets)
+      if (choice.retried && refusal.cause === undefined)
+        refusal.cause = rosterChoiceUsed
+      throw refusal
     }
   }
 }

@@ -7,7 +7,7 @@ import type { ClaustrumScopedClient } from '@cortexkit/common-auth/claustrum'
 import { writeJsonAtomic } from '@cortexkit/common-auth/fs'
 import { unsavedRosterCause } from '../src/runtime.ts'
 import { createTestCore } from '../test-entry.ts'
-import { row } from './fakes.ts'
+import { harness, row } from './fakes.ts'
 
 const cleanup: (() => Promise<unknown>)[] = []
 afterEach(async () => {
@@ -77,4 +77,18 @@ test('a member whose roster commit failed is named as unsaved, and a later commi
   // One more refresh commits the member, so nothing is unsaved any more.
   expect(await unsavedRosterCause(built, 'fixture-a')).toBeUndefined()
   expect(member?.routingRows()).toHaveLength(1)
+})
+
+test('a saved roster alone is not a successful vault list', async () => {
+  const earlier = await harness([row('a')])
+  const h = await earlier.reopen()
+  let lists = 0
+  h.client.listScoped = async () => {
+    lists++
+    throw Object.assign(new Error('list refused'), { code: 'grant_denied' })
+  }
+  await expect(h.hub.refresh()).rejects.toBeDefined()
+  expect(h.consumer.snapshot()?.saved).toBe(true)
+  expect(await unsavedRosterCause(h, 'fixture-a')).toBe('unavailable')
+  expect(lists).toBe(2)
 })

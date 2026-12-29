@@ -15,6 +15,7 @@ import { appendFileSync } from 'node:fs'
 import path from 'node:path'
 import { writeEnrollmentTokenFile } from '@cortexkit/claustrum-client'
 import {
+  ClaustrumCredentialError,
   type ClaustrumScopedClient,
   ClaustrumUnreachableError,
   enrollmentAuthority,
@@ -146,6 +147,8 @@ async function call(op: string, body: Record<string, unknown> = {}) {
     throw new ClaustrumUnreachableError()
   }
   if (reply.offline) throw new ClaustrumUnreachableError()
+  if (reply.error === 'not_found')
+    throw new ClaustrumCredentialError(reply.error, 'permanent', 'gone')
   if (reply.error)
     throw Object.assign(new Error(reply.error), { code: reply.error })
   return reply.result

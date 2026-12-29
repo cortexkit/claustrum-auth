@@ -6,6 +6,7 @@ import {
   cloudflareProvider,
   command,
   type HostFacts,
+  hasListedRoster,
   isCatalogTrustText,
   isCertificateText,
   keyPlacement,
@@ -23,6 +24,7 @@ import {
   VaultCommands,
   type VaultWaitClock,
   vaultMenuText,
+  waitForSavedRosterOrDiscovery,
 } from '@cortexkit/claustrum-auth-core'
 import {
   type ClaustrumDiscoveryHub,
@@ -167,8 +169,8 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
   const ids = entries.map((entry) => entry.hosts.opencode2 as string)
   const latestRefusal = new Map<string, string>()
 
-  let core: Promise<ServerCore> | undefined
-  const ready = async (signal?: AbortSignal) => {
+  let core: Promise<{ built: ServerCore; discovery: Promise<void> }> | undefined
+  const ready = async (signal?: AbortSignal, requestProvider?: string) => {
     signal?.throwIfAborted()
     core ??= (async () => {
       const facts = await catalogFacts(ctx, ids)
@@ -180,21 +182,30 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
         await built.hub.dispose()
       })
       built.hub.start()
-      try {
-        await built.hub.refresh()
-      } catch (error) {
+      const discovery = built.hub.refresh().catch((error) => {
         deps.onError?.(error)
-      }
-      return built
+      })
+      return { built, discovery }
     })()
-    if (!signal) return core
+    // Only the request's own saved key can bypass the startup discovery wait.
+    const available = core.then(async ({ built, discovery }) => {
+      if (requestProvider === undefined) await discovery
+      else
+        await waitForSavedRosterOrDiscovery(
+          built.consumers.get(requestProvider),
+          discovery,
+          signal,
+        )
+      return built
+    })
+    if (!signal) return available
     // Discovery is shared across requests. Abort the hook's wait, not the refresh.
     const stopped = Promise.withResolvers<never>()
     const abort = () => stopped.reject(signal.reason)
     signal.addEventListener('abort', abort, { once: true })
     if (signal.aborted) abort()
     try {
-      const built = await Promise.race([core, stopped.promise])
+      const built = await Promise.race([available, stopped.promise])
       signal.throwIfAborted()
       return built
     } finally {
@@ -248,7 +259,7 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
     const listed = listedAccountIds(consumer)
     if (listed.length) return listed
     throw new Error(
-      consumer?.routingRows().length
+      hasListedRoster(consumer) && consumer?.routingRows().length
         ? accountMissingText(cloudflareProvider)
         : noAccountText(cloudflareProvider),
     )
@@ -349,8 +360,9 @@ export async function setupServer(ctx: SetupContext, deps: ServerDeps) {
         entry,
         provider,
         consumer: async (signal) =>
-          (await ready(signal)).consumers.get(provider),
-        limits: async (signal) => (await ready(signal)).limits?.(provider),
+          (await ready(signal, provider)).consumers.get(provider),
+        limits: async (signal) =>
+          (await ready(signal, provider)).limits?.(provider),
         rateLimitMarks: marks,
         now,
         onError: deps.onError,

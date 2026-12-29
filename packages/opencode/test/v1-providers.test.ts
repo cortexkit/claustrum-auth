@@ -14,8 +14,7 @@ import { providerFetch } from '../src/v1/fetch.ts'
 import { placeholderFor } from '../src/v1/placeholder.ts'
 import { scratchRoot } from './scratch-root.ts'
 
-// Discovery saves one private roster per member, even for empty rosters.
-// Use only the member being served to avoid unrelated ACL writes on Windows.
+// Use only the member being served to test its private roster file.
 test.each(
   supportedProviders
     .filter((entry) => entry.hosts.opencode1)

@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { existsSync } from 'node:fs'
 import { createFetch, servingCallbacks } from '../src/index.ts'
 import { fixtureEntries } from '../test-entry.ts'
 import { bearer, harness, placeholder, row } from './fakes.ts'
@@ -66,6 +67,8 @@ for (const kind of ['fetch', 'callback'] as const) {
 
 test('a committed empty roster refuses without another discovery', async () => {
   const h = await harness([])
+  expect(existsSync(h.hub.rosterPath('fixture-a'))).toBe(false)
+  expect(await (await h.limits('fixture-a')).candidates()).toEqual([])
   const fetch = createFetch({
     entry: fixtureEntries[0],
     placeholder,
@@ -79,4 +82,37 @@ test('a committed empty roster refuses without another discovery', async () => {
   ).rejects.toMatchObject({ code: 'no-vault-account' })
   expect(h.stats().lists).toBe(1)
   expect(h.reads).toEqual([])
+})
+
+test('a saved roster with no enabled row waits and never says the vault has no key', async () => {
+  const earlier = await harness([row('a')])
+  const route = earlier.consumer.routingRows()[0]?.id
+  if (!route) throw new Error('missing saved route')
+  await earlier.consumer.decline(route)
+  const h = await earlier.reopen()
+  const gate = await gateFirstDiscovery(h)
+  const clock = fakeFirstRosterClock()
+  const fetch = createFetch({
+    entry: fixtureEntries[0],
+    placeholder,
+    consumer: h.consumer,
+    fetch: async () => {
+      throw new Error('must not send')
+    },
+  })
+  const outcome = fetch('https://fixture.invalid', { headers: bearer }).catch(
+    (error) => error,
+  )
+  try {
+    expect(h.consumer.snapshot()?.saved).toBe(true)
+    expect(h.consumer.routingRows()).toEqual([])
+    await Promise.race([clock.scheduled, outcome])
+    expect(clock.pending()).toBe(1)
+    clock.advance(2_000)
+    expect(await outcome).toMatchObject({ code: 'roster-pending' })
+    expect(h.reads).toEqual([])
+  } finally {
+    gate.release()
+    await gate.discovery
+  }
 })

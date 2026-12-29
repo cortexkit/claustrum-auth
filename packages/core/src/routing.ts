@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto'
+import type { VaultRosterFile } from '@cortexkit/common-auth/claustrum'
 import { resolveRetryAfter } from '@cortexkit/common-auth/limits'
 import {
   askRoutingUntilCapacity,
   reportRouting,
 } from '@cortexkit/common-auth/routing-accessor'
 import { isBalanceFailure } from './balance.js'
+import type { FirstRosterChoice } from './first-roster.js'
 import { ClaustrumAuthError } from './placement.js'
 import { routingProviderName } from './providers.js'
 import type { ServingConsumer } from './serving.js'
@@ -40,29 +42,15 @@ export interface RoutedKey {
   admissionId?: string
 }
 
-export async function selectRoutedKey(
-  consumer: ServingConsumer,
-  provider: string,
-  modelId: string,
-  sessionId: string | undefined,
-  excluded: ReadonlySet<string> = new Set(),
-  nextRoute?: string,
-  signal?: AbortSignal,
-  step?: 'main',
-): Promise<RoutedKey | undefined> {
-  if (!hasVaultRoutingAccessor()) return undefined
-  const routes = consumer.routingRows()
-  const roster = consumer.snapshot?.()?.rows ?? []
-  const next = nextRoute ?? routes.find((row) => !excluded.has(row.id))?.id
-  // Subscription rows keep the plugin's existing order and retry behavior;
-  // routing has not adopted those vault logins yet.
-  if (roster.find((row) => row.routeId === next)?.credentialType === 'oauth')
-    return undefined
-  if (!sessionId) throw new ClaustrumAuthError('routing-no-answer')
-  // routingRows applies the user's on/off switches. Snapshot supplies vault
-  // identities, never the plugin's synthetic route id or a key version.
+export const retryRosterChoice = Symbol('retry-roster-choice')
+
+function paidCandidates(
+  roster: VaultRosterFile['rows'],
+  routes: ReturnType<ServingConsumer['routingRows']>,
+  excluded: ReadonlySet<string>,
+) {
   const enabled = new Set(routes.map((row) => row.id))
-  const candidates = roster
+  return roster
     .filter(
       (row) =>
         enabled.has(row.routeId) &&
@@ -74,6 +62,43 @@ export async function selectRoutedKey(
       credentialId: row.credentialId,
       accountId: row.accountIdentity ?? row.credentialId,
     }))
+}
+
+const candidateSet = (candidates: ReturnType<typeof paidCandidates>) =>
+  JSON.stringify(
+    candidates
+      .map(({ accountId, credentialId }) =>
+        JSON.stringify([accountId, credentialId]),
+      )
+      .sort(),
+  )
+
+export async function selectRoutedKey(
+  consumer: ServingConsumer,
+  provider: string,
+  modelId: string,
+  sessionId: string | undefined,
+  excluded: ReadonlySet<string> = new Set(),
+  nextRoute?: string,
+  signal?: AbortSignal,
+  step?: 'main',
+  choice?: FirstRosterChoice,
+): Promise<RoutedKey | typeof retryRosterChoice | undefined> {
+  if (!hasVaultRoutingAccessor()) return undefined
+  const routes = consumer.routingRows()
+  const snapshot = consumer.snapshot?.()
+  const roster = snapshot?.rows ?? []
+  const next = nextRoute ?? routes.find((row) => !excluded.has(row.id))?.id
+  // Subscription rows keep the plugin's existing order and retry behavior;
+  // routing has not adopted those vault logins yet.
+  if (roster.find((row) => row.routeId === next)?.credentialType === 'oauth')
+    return undefined
+  // routingRows applies the user's on/off switches. Snapshot supplies vault
+  // identities, never the plugin's synthetic route id or a key version.
+  const candidates = paidCandidates(roster, routes, excluded)
+  if (!candidates.length && snapshot?.saved && (await choice?.retry(signal)))
+    return retryRosterChoice
+  if (!sessionId) throw new ClaustrumAuthError('routing-no-answer')
   const requestId = randomUUID()
   const answer = await askRoutingUntilCapacity(
     {
@@ -86,7 +111,29 @@ export async function selectRoutedKey(
     },
     { signal },
   )
-  if (!answer) throw new ClaustrumAuthError('routing-no-answer')
+  if (!answer) {
+    // Common-auth treats a choice outside the offered keys like no answer.
+    // Ask again only if a real list gives it different keys to choose from.
+    if (snapshot?.saved && choice) {
+      const listed = await choice.retry(signal).catch(() => {
+        signal?.throwIfAborted()
+        return false
+      })
+      signal?.throwIfAborted()
+      if (
+        listed &&
+        candidateSet(
+          paidCandidates(
+            consumer.snapshot?.()?.rows ?? [],
+            consumer.routingRows(),
+            excluded,
+          ),
+        ) !== candidateSet(candidates)
+      )
+        return retryRosterChoice
+    }
+    throw new ClaustrumAuthError('routing-no-answer')
+  }
   if ('refused' in answer) {
     // `auth_required` means that none of the offered keys works, and the limit
     // window `credit` that their balance is used up. With a key left out, for

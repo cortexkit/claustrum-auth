@@ -6,11 +6,13 @@ import {
   ClaustrumAuthError,
   checkHandshakeOrigin,
   checkRoutedModelRetired,
+  firstRosterChoice,
   hasBalanceRule,
   hasBillingAccessor,
   hasVaultRoutingAccessor,
   isBalanceFailure,
   isCatalogTrustRefusal,
+  isGoneRoute,
   isLocalLimitRefusal,
   type LimitObservation,
   limitFromReply,
@@ -23,12 +25,12 @@ import {
   redactResponse,
   reportRoutedBackoff,
   reportRoutedBalance,
+  retryRosterChoice,
   routedCompletion,
   type ServingConsumer,
   selectRoutedKey,
   servingCallbacks,
   sharedCatalogTrust,
-  waitForFirstRoster,
 } from '@cortexkit/claustrum-auth-core'
 import type {
   ClaustrumScopedAttempt,
@@ -341,6 +343,18 @@ export function createVaultAdapter(
   const placeholder = placeholderSecret(options.provider)
   let billingAttempts: Map<string, number> | undefined
   const routingChoices = new Map<string, RoutedKey>()
+  let waitForListed = false
+  const recordGoneSavedRoute = (fromSaved: boolean, error: unknown) => {
+    // The host has already fixed its attempt's account. A later request can
+    // choose again from the real list, but this attempt cannot switch keys.
+    if (
+      fromSaved &&
+      (isGoneRoute(error) ||
+        (error instanceof ClaustrumAuthError &&
+          error.code === 'no-vault-account'))
+    )
+      waitForListed = true
+  }
   const refuse = (error: unknown) => {
     if (
       error instanceof ClaustrumAuthError &&
@@ -461,59 +475,70 @@ export function createVaultAdapter(
             : noAccountText(options.provider),
         )
       }
-      if (input.phase === 'request')
+      const choice = firstRosterChoice(consumer, signal)
+      if (input.phase === 'request' || waitForListed)
         try {
-          await waitForFirstRoster(consumer, signal)
+          await choice.wait(waitForListed)
         } catch (error) {
           signal?.throwIfAborted()
           throw await unserved(error)
         }
       const limits = await options.limits?.(signal)
       signal?.throwIfAborted()
-      const candidates: LimitCandidate[] = limits
-        ? await limits.candidates()
-        : consumer.routingRows().map((row) => {
-            const until = options.rateLimitMarks.get(row.id)
-            const blockers =
-              until !== undefined && until > now()
-                ? [
-                    {
-                      kind: 'hard' as const,
-                      until,
-                      cause:
-                        localCauses.get(row.id)?.until === until
-                          ? localCauses.get(row.id)?.cause
-                          : undefined,
-                    },
-                  ]
-                : []
-            return {
-              account: {
-                namespace: 'claustrum-auth:standalone',
-                accountId: row.id,
-                incarnation: 'standalone',
-              },
-              admitted: true,
-              placementEligible: true,
-              ready: blockers.length === 0,
-              blockers,
-            }
-          })
-      signal?.throwIfAborted()
-      if (!candidates.length) {
-        if (input.phase === 'retry') return undefined
-        throw await unserved(new ClaustrumAuthError('no-vault-account'))
-      }
+      const readCandidates = async (): Promise<LimitCandidate[]> =>
+        limits
+          ? await limits.candidates()
+          : consumer.routingRows().map((row) => {
+              const until = options.rateLimitMarks.get(row.id)
+              const blockers =
+                until !== undefined && until > now()
+                  ? [
+                      {
+                        kind: 'hard' as const,
+                        until,
+                        cause:
+                          localCauses.get(row.id)?.until === until
+                            ? localCauses.get(row.id)?.cause
+                            : undefined,
+                      },
+                    ]
+                  : []
+              return {
+                account: {
+                  namespace: 'claustrum-auth:standalone',
+                  accountId: row.id,
+                  incarnation: 'standalone',
+                },
+                admitted: true,
+                placementEligible: true,
+                ready: blockers.length === 0,
+                blockers,
+              }
+            })
       const failed = input.rerouteFrom
-      const attempted = candidates.find(
-        (row) => row.account.accountId === failed?.accountId,
-      )?.account
-      const available = candidates.filter(
-        (row) => row.account.accountId !== failed?.accountId,
-      )
-      const selected =
-        available.find((row) => row.ready) ??
-        (input.phase === 'request' ? available[0] : undefined)
+      const localChoice = async () => {
+        const fromSaved = consumer.snapshot?.()?.saved === true
+        let candidates = await readCandidates()
+        if (
+          !candidates.length &&
+          fromSaved &&
+          input.phase === 'request' &&
+          (await choice.retry())
+        )
+          candidates = await readCandidates()
+        signal?.throwIfAborted()
+        const attempted = candidates.find(
+          (row) => row.account.accountId === failed?.accountId,
+        )?.account
+        const available = candidates.filter(
+          (row) => row.account.accountId !== failed?.accountId,
+        )
+        const selected =
+          available.find((row) => row.ready) ??
+          (input.phase === 'request' ? available[0] : undefined)
+        return { candidates, attempted, selected }
+      }
+      let local: Awaited<ReturnType<typeof localChoice>>
       const routingWait = hasVaultRoutingAccessor()
         ? new AbortController()
         : undefined
@@ -531,18 +556,26 @@ export function createVaultAdapter(
       try {
         const excluded = new Set(input.excluded ?? [])
         if (input.rerouteFrom) excluded.add(input.rerouteFrom.accountId)
-        const routed = await selectRoutedKey(
-          consumer,
-          options.provider,
-          input.modelID,
-          input.sessionID,
-          excluded,
-          selected?.account.accountId,
-          routingSignal,
-          input.kind === 'primary' ? 'main' : undefined,
-        )
-        signal?.throwIfAborted()
-        if (routed) {
+        for (;;) {
+          local = await localChoice()
+          if (!local.candidates.length) {
+            if (input.phase === 'retry') return undefined
+            throw new ClaustrumAuthError('no-vault-account')
+          }
+          const routed = await selectRoutedKey(
+            consumer,
+            options.provider,
+            input.modelID,
+            input.sessionID,
+            excluded,
+            local.selected?.account.accountId,
+            routingSignal,
+            input.kind === 'primary' ? 'main' : undefined,
+            input.phase === 'request' ? choice : undefined,
+          )
+          signal?.throwIfAborted()
+          if (routed === retryRosterChoice) continue
+          if (!routed) break
           routingChoices.set(socketKey(input.sessionID, input.kind), routed)
           if (routingChoices.size > 256) {
             const oldest = routingChoices.keys().next().value
@@ -551,10 +584,12 @@ export function createVaultAdapter(
           return routed.routeId
         }
       } catch (error) {
-        throw refuse(error)
+        signal?.throwIfAborted()
+        throw await unserved(error)
       } finally {
         cancelRoutingWait?.()
       }
+      const { candidates, attempted, selected } = local
       const decision = decideAfterLimit(
         {
           phase: input.phase === 'request' ? 'pre-send' : 'after-limit',
@@ -640,6 +675,7 @@ export function createVaultAdapter(
       if (!consumer) throw new Error(noAccountText(options.provider))
       const limits = await options.limits?.(signal)
       signal?.throwIfAborted()
+      const fromSaved = consumer.snapshot?.()?.saved === true
       let observation: LimitObservation | undefined
       let receipt: ClaustrumScopedAttempt
       try {
@@ -656,6 +692,7 @@ export function createVaultAdapter(
         if (routed && receipt.credentialId !== routed.credentialId)
           throw new ClaustrumAuthError('routing-no-answer')
       } catch (error) {
+        recordGoneSavedRoute(fromSaved, error)
         throw await unserved(error)
       }
       if (options.handshakes)
@@ -718,6 +755,7 @@ export function createVaultAdapter(
       if (trust.enabled) await trust.assertTrusted()
       const consumer = await options.consumer(signal)
       if (!consumer) throw new Error(noAccountText(options.provider))
+      const fromSaved = consumer.snapshot?.()?.saved === true
       // Only the chosen account may serve this attempt, so routing inside the
       // shared callbacks sees that one row and no marks.
       const callbacks = servingCallbacks(
@@ -748,6 +786,7 @@ export function createVaultAdapter(
         )
         signal.throwIfAborted()
       } catch (error) {
+        recordGoneSavedRoute(fromSaved, error)
         throw await unserved(error)
       }
       if (!served) return undefined
