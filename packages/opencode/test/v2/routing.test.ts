@@ -766,13 +766,14 @@ test('routing OC2 cuts send no served; terminal cancellation sends exactly one',
     if (!response.body) throw new Error('missing response body')
     const reader = response.body.getReader()
     await reader.read()
-    expect(reports).toEqual([])
-    await reader.cancel()
-    expect(
+    const served = () =>
       reports.filter(
         (report) => (report as { outcome: string }).outcome === 'served',
-      ),
-    ).toEqual(
+      )
+    // The bill is already out at the last frame; routing hears of the end.
+    expect(served()).toEqual([])
+    await reader.cancel()
+    expect(served()).toEqual(
       terminal
         ? [
             {

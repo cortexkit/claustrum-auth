@@ -144,6 +144,51 @@ export function hasBillingAccessor(): boolean {
   }
 }
 
+function typedTerminal(value: Record<string, unknown>): boolean {
+  return (
+    value.type === 'response.completed' ||
+    value.type === 'response.incomplete' ||
+    value.type === 'message_stop' ||
+    value.event_type === 'interaction.completed'
+  )
+}
+
+function billingTerminal(value: unknown): boolean {
+  if (!object(value)) return false
+  if (value.event_type === 'interaction.completed') {
+    // Interactions also uses this event name for failed replies. A checkpoint
+    // that requires continuation still ends this physical HTTP send.
+    const status = object(value.interaction) ? value.interaction.status : null
+    return (
+      status === 'completed' ||
+      status === 'incomplete' ||
+      status === 'requires_action' ||
+      status === 'requires_continuation'
+    )
+  }
+  if (typedTerminal(value)) return true
+  // Gemini has no end marker. Its last chunk carries the finish reason and the
+  // counts; without the counts they may still follow, so wait for the body's end.
+  if (!Array.isArray(value.candidates) || !object(value.usageMetadata))
+    return false
+  const candidate = value.candidates[0]
+  const reason = object(candidate) ? candidate.finishReason : undefined
+  // Gemini describes failures and continuation checkpoints in finishReason
+  // too; leave those to the existing body-end path.
+  return (
+    typeof reason === 'string' &&
+    reason !== '' &&
+    reason !== 'FINISH_REASON_UNSPECIFIED' &&
+    reason !== 'CONTINUATION' &&
+    reason !== 'MALFORMED_FUNCTION_CALL' &&
+    reason !== 'UNEXPECTED_TOOL_CALL' &&
+    reason !== 'NO_IMAGE' &&
+    reason !== 'TOO_MANY_TOOL_CALLS' &&
+    reason !== 'MISSING_THOUGHT_SIGNATURE' &&
+    reason !== 'MALFORMED_RESPONSE'
+  )
+}
+
 // Routing-only requests use the same terminal markers as billing without
 // collecting usage or creating a billing report.
 class ResponseCompletion {
@@ -158,13 +203,7 @@ class ResponseCompletion {
       value.error
     )
       this.failed = true
-    if (
-      value.type === 'response.completed' ||
-      value.type === 'response.incomplete' ||
-      value.type === 'message_stop' ||
-      value.event_type === 'interaction.completed'
-    )
-      this.completed = true
+    if (typedTerminal(value)) this.completed = true
     if (Array.isArray(value.choices)) {
       for (const choice of value.choices) {
         if (!object(choice)) continue
@@ -302,6 +341,10 @@ export class BillingAttempt extends ResponseCompletion {
     return super.bodyEnd(ended, status)
   }
 
+  endAtTerminal(status: number): void {
+    if (super.bodyEnd(true, status)) this.end(undefined, true, status)
+  }
+
   piEnd(responseId?: string, stopReason?: string): void {
     // Use exactly the identifier Pi stores, not a competing wire identifier.
     this.responseId = responseId
@@ -373,6 +416,7 @@ export function observeBillingResponse(
   record: BillingAttempt | undefined,
   response: Response,
   onCompleted?: () => void,
+  options?: { billAtTerminal?: boolean },
 ): Response {
   if (!record && !onCompleted) return response
   const observer = record ?? new ResponseCompletion()
@@ -395,16 +439,26 @@ export function observeBillingResponse(
   const decoder = new TextDecoder()
   let json = ''
   let oversized = false
+  const terminalBilling = options?.billAtTerminal ? record : undefined
   const body = sse
     ? response.body.pipeThrough(
         watchServerSentEvents(
           (event) => {
-            if (event.data === '[DONE]') observer.done()
-            else {
-              try {
-                observer.event(JSON.parse(event.data))
-              } catch {}
+            // A host can finish the turn before it drains or cancels the
+            // body. Bill after reading usage in the terminal frame, without
+            // closing the stream or changing when routing sees completion.
+            if (event.data === '[DONE]') {
+              observer.done()
+              terminalBilling?.endAtTerminal(response.status)
+              return
             }
+            try {
+              const value: unknown = JSON.parse(event.data)
+              observer.event(value)
+              // Chat's finish_reason is not terminal: usage can follow it.
+              if (terminalBilling && billingTerminal(value))
+                terminalBilling.endAtTerminal(response.status)
+            } catch {}
           },
           () => {},
         ),

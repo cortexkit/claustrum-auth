@@ -37,6 +37,7 @@ export interface WireRecord {
 export type Behavior =
   | { type: 'ok' }
   | { type: 'read-tool' }
+  | { type: 'hold-eof'; sent: () => void; release: Promise<void> }
   | {
       type: 'status'
       status: number
@@ -462,6 +463,25 @@ export async function startMockProvider(): Promise<MockProvider> {
           return new Response(anthropicStream(String(++replies), true, ''), {
             headers: { 'content-type': 'text/event-stream' },
           })
+        case 'hold-eof': {
+          const reply = serviceReply(entry.path, '')
+          if (!reply) throw new Error(`no protocol for ${entry.path}`)
+          let cancelled = false
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              async start(controller) {
+                controller.enqueue(new TextEncoder().encode(reply))
+                behavior.sent()
+                await behavior.release
+                if (!cancelled) controller.close()
+              },
+              cancel() {
+                cancelled = true
+              },
+            }),
+            { headers: { 'content-type': 'text/event-stream' } },
+          )
+        }
         default:
           if (provider.service)
             return new Response(serviceReply(entry.path, entry.body ?? ''), {

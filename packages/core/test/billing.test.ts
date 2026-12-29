@@ -294,6 +294,8 @@ test('TypeSafe non-streaming JSON reports at body end and ignores undocumented c
     Response.json({
       usage: { input_tokens: 12, output_tokens: 3, cached_tokens: 999 },
     }),
+    undefined,
+    { billAtTerminal: true },
   )
   expect(reports).toEqual([])
   await response.json()
@@ -366,6 +368,110 @@ test('split OpenCode write lifetimes are summed from their latest raw counts', (
 
 const sseReply = (...events: object[]) =>
   events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('')
+
+test('terminal billing waits for chat usage after finish_reason and leaves the body readable and cancellable', async () => {
+  const { reports } = captureBilling()
+  const { readable, writable } = new TransformStream<Uint8Array>()
+  let routedCompletions = 0
+  const reader = observeBillingResponse(
+    streamAttempt('cerebras'),
+    new Response(readable, {
+      headers: { 'content-type': 'text/event-stream' },
+    }),
+    () => routedCompletions++,
+    { billAtTerminal: true },
+  ).body?.getReader()
+  if (!reader) throw new Error('missing body')
+  const writer = writable.getWriter()
+  const cancellation = writer.closed.catch((reason: unknown) => reason)
+  const forward = async (text: string) => {
+    const bytes = new TextEncoder().encode(text)
+    const [chunk] = await Promise.all([reader.read(), writer.write(bytes)])
+    expect(chunk).toEqual({ value: bytes, done: false })
+  }
+
+  await forward(sseReply({ choices: [{ finish_reason: 'stop' }] }))
+  expect(reports).toEqual([])
+  await forward(
+    `${sseReply({ usage: { prompt_tokens: 12, completion_tokens: 3 } })}data: [DO`,
+  )
+  expect(reports).toEqual([])
+  await forward('NE]\n\n')
+  expect(reports).toHaveLength(1)
+  expect(reports[0]).toMatchObject({
+    outcome: 'completed',
+    usage: { input: 12, output: 3 },
+  })
+  expect(routedCompletions).toBe(0)
+
+  await forward(sseReply({ usage: { prompt_tokens: 999 } }))
+  await reader.cancel('host canceled')
+  expect(await cancellation).toBe('host canceled')
+  expect(reports).toHaveLength(1)
+  expect(reports[0]?.usage).toMatchObject({ input: 12, output: 3 })
+  expect(routedCompletions).toBe(1)
+})
+
+test('Gemini is billed at its finish reason only when the counts came with it', async () => {
+  const { reports } = captureBilling()
+  const { readable, writable } = new TransformStream<Uint8Array>()
+  const reader = observeBillingResponse(
+    streamAttempt('google-platform'),
+    new Response(readable, {
+      headers: { 'content-type': 'text/event-stream' },
+    }),
+    undefined,
+    { billAtTerminal: true },
+  ).body?.getReader()
+  if (!reader) throw new Error('missing body')
+  const writer = writable.getWriter()
+  const forward = (event: object) =>
+    Promise.all([
+      reader.read(),
+      writer.write(new TextEncoder().encode(sseReply(event))),
+    ])
+  const candidates = [{ finishReason: 'STOP' }]
+  await forward({ candidates })
+  expect(reports).toEqual([])
+  await forward({
+    candidates,
+    usageMetadata: { promptTokenCount: 8, candidatesTokenCount: 1 },
+  })
+  expect(reports).toHaveLength(1)
+  expect(reports[0]).toMatchObject({
+    outcome: 'completed',
+    usage: { input: 8, output: 1 },
+  })
+  await reader.cancel()
+  expect(reports).toHaveLength(1)
+})
+
+test.each([
+  ['cut', { type: 'response.output_text.delta', delta: 'partial' }],
+  ['failed', { type: 'response.failed', response: { id: 'resp_failed' } }],
+] as const)(
+  'terminal billing preserves a %s response at EOF',
+  async (outcome, event) => {
+    const { reports } = captureBilling()
+    const { readable, writable } = new TransformStream<Uint8Array>()
+    const reader = observeBillingResponse(
+      streamAttempt('opencode-go'),
+      new Response(readable, {
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+      undefined,
+      { billAtTerminal: true },
+    ).body?.getReader()
+    if (!reader) throw new Error('missing body')
+    const writer = writable.getWriter()
+    const bytes = new TextEncoder().encode(sseReply(event))
+    await Promise.all([reader.read(), writer.write(bytes)])
+    expect(reports).toEqual([])
+    await Promise.all([reader.read(), writer.close()])
+    expect(reports).toHaveLength(1)
+    expect(reports[0]?.outcome).toBe(outcome)
+  },
+)
 
 test.each([
   ...['opencode-go', 'opencode-zen'].flatMap((service) =>

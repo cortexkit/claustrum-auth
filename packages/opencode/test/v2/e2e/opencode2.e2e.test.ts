@@ -1601,6 +1601,77 @@ describe.skipIf(!ENABLED)('claustrum-auth plugin on real OpenCode 2', () => {
       )
     }, 900_000)
 
+    test('billing: all five HTTP protocols report at the terminal frame while EOF is held', async () => {
+      await scenario(
+        rows.slice(0, 1),
+        async (run) => {
+          expect((await run.login(provider)).exit).toBe(0)
+          const bills = (model: string) =>
+            readFileSync(path.join(run.root, 'billing.jsonl'), 'utf8')
+              .split('\n')
+              .filter(Boolean)
+              .map((line) => JSON.parse(line) as Record<string, unknown>)
+              .filter(
+                (report) =>
+                  report.request_kind === 'primary' && report.model === model,
+              )
+          const beforeEof = []
+          for (const [model, , route] of cases) {
+            const sent = Promise.withResolvers<void>()
+            const release = Promise.withResolvers<void>()
+            run.mock.next({
+              type: 'hold-eof',
+              sent: sent.resolve,
+              release: release.promise,
+            })
+            const result = turn(run, model)
+            let held: ReturnType<typeof bills> = []
+            try {
+              if (!(await within(sent.promise, 60_000)))
+                throw new Error(`no held response for ${model}`)
+              // Keep the response open beyond the host's time limit for
+              // draining it after the turn ends. EOF must not produce the bill.
+              const deadline = Date.now() + 3_000
+              do {
+                held = bills(model)
+                if (held.length) break
+                await Bun.sleep(50)
+              } while (Date.now() < deadline)
+            } finally {
+              release.resolve()
+            }
+            const { exit, output } = await result
+            expect({ model, exit }).toEqual({ model, exit: 0 })
+            expect(output).toContain(serviceText)
+            expect(run.wire({ kind: 'primary' }).at(-1)?.path).toEndWith(route)
+            beforeEof.push({ model, held, after: bills(model).length })
+          }
+          expect(beforeEof).toEqual(
+            cases.map(([model, , route]) => {
+              const shape = serviceShape(route)
+              if (!shape) throw new Error(`no protocol for ${route}`)
+              const bill = expect.objectContaining({
+                provider,
+                credential_id: 'g1',
+                outcome: 'completed',
+                status: 200,
+                usage: serviceUsage[shape],
+              })
+              return { model, held: [bill], after: 1 }
+            }),
+          )
+        },
+        {
+          beforeStart: async (run) => {
+            await beforeStart(run)
+            const destination = path.join(run.root, 'billing.jsonl')
+            writeFileSync(destination, '')
+            run.env.CLAUSTRUM_AUTH_E2E_BILLING = destination
+          },
+        },
+      )
+    })
+
     test('a key sent in x-goog-api-key is set aside after a 429 and is reported once after a 401 that echoes it', async () => {
       await scenario(
         rows,
