@@ -161,13 +161,13 @@ pins, which carry the catalogs the hosts themselves use:
 | cerebras | `cerebras`, base `https://api.cerebras.ai/v1`, `openai-completions` | `providers/cerebras.js`, base `https://api.cerebras.ai/v1`, OpenAIChat protocol | yes |
 | cline-pass | absent from Pi's catalog | `providers/openai-compatible.js` with the catalog's `api.cline.bot` base | yes (OpenAI-compatible bearer) |
 | deepseek | `deepseek`, base `https://api.deepseek.com`, `openai-completions` | `providers/deepseek.js`, base `https://api.deepseek.com/v1` | yes |
-| fireworks | `fireworks`, base `https://api.fireworks.ai/inference`, 27 `openai-completions` and 46 `anthropic-messages` models (pi-ai 1.11.0) | `providers/fireworks.js`, base `https://api.fireworks.ai/inference/v1` | yes; Pi's `anthropic-messages` models send `x-api-key` (below) |
+| fireworks | `fireworks`, base `https://api.fireworks.ai/inference`, 28 `openai-completions` and 47 `anthropic-messages` models (pi-ai 1.12.0) | `providers/fireworks.js`, base `https://api.fireworks.ai/inference/v1` | yes; Pi's `anthropic-messages` models send `x-api-key` (below) |
 | inception | absent from Pi's catalog | `providers/openai-compatible.js` with the catalog's `api.inceptionlabs.ai` base | yes (OpenAI-compatible bearer) |
 | kimi-coding | `kimi-coding`, base `https://api.kimi.com/coding/v1`, `openai-completions` | `providers/moonshot/chat.js` (the host routes `kimi-code-plan-global` through it); the catalog supplies the regional base | yes |
 | minimax-coding-plan | not in Pi 1.3.0's `dist/providers/all.js` | `providers/minimax.js:64-76`, bearer on chat, messages and responses. Catalog bases `https://api.minimax.io/v1` and `https://api.minimax.io/anthropic/v1` | OpenCode 2 yes. OpenCode 1 sends `x-api-key` |
 | ollama-cloud | no registration in pi-ai 1.3.0 `dist/providers/all.js` | `@opencode/ai` 2.2.3 `providers/openai-compatible.js:11`, `AuthOptions.bearer`; catalog base `https://ollama.com/v1` | yes (OpenAI-compatible bearer) |
 | openrouter | `openrouter`, base `https://openrouter.ai/api/v1` | `providers/openrouter.js`, base `https://openrouter.ai/api/v1` | yes |
-| cloudflare-workers-ai | `cloudflare-workers-ai`, base `https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1`, 14 `openai-completions` models and 6 `cloudflare-workers-ai-system-one` classifiers (pi-ai 1.11.0) | `providers/cloudflare-workers-ai.ts`, base from its `accountId` setting, `AuthOptions.bearer` (OpenCode 2.6.7) | yes |
+| cloudflare-workers-ai | `cloudflare-workers-ai`, base `https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1`, 14 `openai-completions` models and 6 `cloudflare-workers-ai-system-one` classifiers (pi-ai 1.12.0) | `providers/cloudflare-workers-ai.ts`, base from its `accountId` setting, `AuthOptions.bearer` (OpenCode 2.7.0) | yes |
 | synthetic | no registration in pi-ai 1.3.0 `dist/providers/all.js` | `providers/openai-compatible.js:11`, `AuthOptions.bearer`, catalog base `https://api.synthetic.new/openai/v1` | yes |
 | typesafe | `typesafe`, base `https://api.typesafe.ai/v1/`, api `typesafe-system-one` | `providers/typesafe-ai.js`, base `https://api.typesafe.ai/v1`, `AuthOptions.bearer` | OpenCode yes; Pi's api does not take a caller `fetch` |
 | meta | `meta` (`providers/meta.js`), base `https://api.meta.ai/v1`, `openai-responses`, 6 models | `providers/meta.js`, base `https://api.meta.ai/v1`; responses, chat and messages routes all use `AuthOptions.bearer(input, "META_API_KEY")` | yes |
@@ -431,7 +431,7 @@ that has not been checked here with a vault key against the real service.
 
 ### On Pi
 
-Counts from `dist/providers/data/<id>.json` of pi-ai 1.11.0. An extension's
+Counts from `dist/providers/data/<id>.json` of pi-ai 1.12.0. An extension's
 provider settings in Pi name one api, so for these two services and Fireworks the
 plugin registers a whole provider while the vault owns it (`#ownedProvider` in
 `packages/pi/src/extension.ts`), with every api whose key goes into one of the
@@ -440,8 +440,8 @@ not offered.
 
 | api | header | Go | Zen | served while owned |
 | --- | --- | --- | --- | --- |
-| `openai-completions` | `Authorization` | 19 | 28 | yes |
-| `openai-responses` | `Authorization` | 5 | 37 | yes |
+| `openai-completions` | `Authorization` | 20 | 28 | yes |
+| `openai-responses` | `Authorization` | 6 | 38 | yes |
 | `anthropic-messages` | `x-api-key` | 7 | 19 | yes |
 | `google-generative-ai` | `x-goog-api-key` | 1 (gemini-4-argon) | 10 | yes |
 | `typesafe-system-one` (classifiers) | | 5 | 7 | no: the api does not take a caller `fetch` |
@@ -467,14 +467,14 @@ headers for an API key, which is what the vault placeholder is stored as there.
 
 | driver | path below the service's base | Go, OpenCode 1 | Go, OpenCode 2 | Zen, OpenCode 1 | served |
 | --- | --- | --- | --- | --- | --- |
-| `@ai-sdk/openai-compatible` | `/openai/v1` | 21 | 20 | 27 | yes |
-| `@ai-sdk/openai` | `/openai/v1` | 6 | 5 | 37 | yes |
+| `@ai-sdk/openai-compatible` | `/openai/v1` | 21 | 21 | 27 | yes |
+| `@ai-sdk/openai` | `/openai/v1` | 6 | 6 | 37 | yes |
 | `@ai-sdk/mistral` | `/openai/v1` | 0 | 0 | 1 (mistral-large-4) | yes |
 | `@ai-sdk/anthropic` | `/anthropic/v1` | 6: claude-haiku-5-5, minimax-m3, qwen3.7-plus, qwen3.8-flash, qwen3.8-max, qwen4-max | the same 6 | 19 | yes |
 | `@ai-sdk/google` | `/google/v1beta` | 1: gemini-4-argon | the same 1 | 10 | yes |
 
 The OpenCode 2 column counts the chat models of the catalog that its version
-2.6.7 ships with (`packages/core/src/models-dev/snapshot.txt` at that tag). Its
+2.7.0 ships with (`packages/core/src/models-dev/snapshot.txt` at that tag). Its
 embedding and decision models are not covered by the real-host tests.
 
 The Zen Anthropic models are the `claude-*` models, qwen3.5-plus, qwen3.6-plus
@@ -485,12 +485,12 @@ request from the header, never from the model name.
 On OpenCode 2 the vault login stores its placeholder as an OAuth credential,
 and the host hands that to its Anthropic driver as `authToken` rather than
 `apiKey` (`tokenSettings` in `packages/core/src/model-resolver.ts` at v2.2.0
-and v2.6.7). The driver sends `authToken` as `Authorization: Bearer`.
+and v2.7.0). The driver sends `authToken` as `Authorization: Bearer`.
 
 OpenCode 2's catalog also names each model's apis. It lists two for Go's
 gemini-4-argon, `generate-content` and `interactions`, recommends
 `interactions`, and the host follows that (`route` in
-`packages/core/src/models-dev.ts` at v2.6.7). So this model's requests go to
+`packages/core/src/models-dev.ts` at v2.7.0). So this model's requests go to
 `/inference/go/google/v1beta/interactions` there, and to generateContent on
 OpenCode 1 and Pi. A real-host test sends one model per protocol from the
 host's own catalog, and a configured one on generateContent.
@@ -607,7 +607,7 @@ an account id is refused rather than moved to the next key.
 Each host also wants an account id before it builds a request. The plugin
 supplies one only while its own placeholder is the login:
 
-- **OpenCode 2** (2.6.7, `github.com/anomalyco/opencode` at that tag): the
+- **OpenCode 2** (2.7.0, `github.com/anomalyco/opencode` at that tag): the
   built-in plugin takes the account id from the provider's settings, a stored
   key login or `CLOUDFLARE_ACCOUNT_ID`
   (`packages/core/src/plugin/provider/cloudflare-workers-ai.ts:45-62`), and the
@@ -627,7 +627,7 @@ supplies one only while its own placeholder is the login:
   unless that variable or `options.baseURL` is set. The variable names an
   account, not a key, so it doesn't block the vault as `CLOUDFLARE_API_KEY`
   does.
-- **Pi** (1.11.0): Pi counts Cloudflare as signed in only with an account id
+- **Pi** (1.12.0): Pi counts Cloudflare as signed in only with an account id
   (`dist/providers/cloudflare-auth.js` of pi-ai). While the vault owns the
   provider, the plugin registers it with a login that accepts the placeholder
   alone; the base URL keeps Pi's `{CLOUDFLARE_ACCOUNT_ID}` until the plugin
