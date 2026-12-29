@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 // A successful run can still contain skipped jobs. Require every matrix entry
 // from ci.yml rather than trusting the workflow's overall conclusion alone.
 export const requiredCiJobs = [
+  'macos-intel',
   ...[
     'check',
     'setup-menu',

@@ -153,12 +153,13 @@ function verifyOptions() {
 test('release CI requires all real CI matrix entries', () => {
   const ci = Bun.YAML.parse(
     readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8'),
-  ) as { jobs: Record<string, { strategy: { matrix: { os: string[] } } }> }
-  const expected = Object.entries(ci.jobs).flatMap(([name, job]) =>
-    job.strategy.matrix.os.map((os) => `${name} (${os})`),
+  ) as { jobs: Record<string, { strategy?: { matrix: { os: string[] } } }> }
+  const expected = Object.entries(ci.jobs).flatMap(
+    ([name, job]) =>
+      job.strategy?.matrix.os.map((os) => `${name} (${os})`) ?? [name],
   )
   expect(requiredCiJobs.toSorted()).toEqual(expected.toSorted())
-  expect(requiredCiJobs).toHaveLength(17)
+  expect(requiredCiJobs).toHaveLength(18)
 })
 
 test('release CI accepts only successful main push runs on exact SHA', async () => {

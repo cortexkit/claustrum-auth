@@ -33,6 +33,34 @@ jobs:
         shell: bash
         run: scripts/check-cortexkit-layout.sh
 
+  # Intel Macs run other builds of Bun and both OpenCode hosts than Apple
+  # silicon, so one job runs the unit tests and all three real hosts there.
+  macos-intel:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - uses: jdx/mise-action@9b200bcecbfd6303e69a4a261b2e09e3757440a7 # v5.2.0
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bun run test
+      - name: Pi real-host tests
+        env:
+          CLAUSTRUM_AUTH_PI_E2E: '1'
+        run: bun test packages/pi/test
+      - name: OpenCode 1 real-host tests
+        env:
+          CLAUSTRUM_AUTH_OPENCODE1_E2E: '1'
+        run: bun test packages/opencode/test/opencode1.e2e.test.ts --timeout 600000
+      - name: OpenCode 2 real-host cases
+        working-directory: packages/opencode
+        env:
+          CLAUSTRUM_AUTH_OPENCODE2_E2E: '1'
+        run: bun test --timeout 600000 test/v2/e2e/opencode2.e2e.test.ts
+
   setup-menu:
     strategy:
       fail-fast: false
