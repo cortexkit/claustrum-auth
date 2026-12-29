@@ -2,8 +2,10 @@
 // origins and a fake vault reached over HTTP. It lives outside src, so neither the published bundle nor npm pack
 // can contain it.
 import '../core/test/routing-preload.ts'
+import { subscribe } from 'node:diagnostics_channel'
 import { appendFileSync, mkdirSync, rmSync } from 'node:fs'
 import type { ClaustrumScopedClient } from '@cortexkit/common-auth/claustrum'
+import { createLogger, initLogger } from '@cortexkit/common-auth/logger'
 import type { Provider } from '@earendil-works/pi-ai'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import {
@@ -19,6 +21,8 @@ export interface PiTestConfig {
   /** Base URL of the fake vault. */
   vault: string
   syncMs?: number
+  /** Send redacted logs to Pi's stderr so a failure shows where discovery stalled. */
+  diagnostics?: boolean
   /** Emit this notice once the hub has committed a complete discovery. */
   discoveryNotice?: string
   /** A file that receives one line per provider registration. */
@@ -48,6 +52,22 @@ export interface PiTestConfig {
 const config = JSON.parse(
   process.env.CLAUSTRUM_AUTH_PI_TEST ?? '{}',
 ) as PiTestConfig
+
+const diagnostics = config.diagnostics
+  ? createLogger('vault phases')
+  : undefined
+if (diagnostics) {
+  initLogger({
+    level: 'trace',
+    captureSink: (record) => {
+      console.error(`[${new Date().toISOString()}] ${JSON.stringify(record)}`)
+    },
+  })
+  subscribe('common-auth.claustrum.phases', (event) => {
+    const { phase } = event as { phase?: unknown }
+    if (typeof phase === 'string') diagnostics.trace(phase)
+  })
+}
 
 const entry = (
   id: string,
@@ -134,6 +154,20 @@ const extension = createPiExtension({
   table,
   createCore: (options) => {
     const core = createTestCore(options, table)
+    if (diagnostics) {
+      const refresh = core.hub.refresh.bind(core.hub)
+      core.hub.refresh = async () => {
+        const started = performance.now()
+        diagnostics.trace('roster refresh begin')
+        try {
+          await refresh()
+        } finally {
+          diagnostics.trace('roster refresh end', {
+            elapsedMs: Math.round(performance.now() - started),
+          })
+        }
+      }
+    }
     const notify = notifyDiscovery
     if (notify) {
       const refresh = core.hub.refresh.bind(core.hub)
