@@ -22,11 +22,13 @@ function vector(
   name: string,
   check: (host: Host) => Promise<void>,
 ) {
-  test(`CL-${id} ${name}`, () =>
-    withTestTiming(`core CL-${id} ${name}`, async () => {
-      for (const host of ['opencode1', 'pi'] as const) await check(host)
-      covered.add(id)
-    }))
+  // One test per host: a test's vaults are slow to set up on Windows.
+  for (const host of ['opencode1', 'pi'] as const)
+    test(`CL-${id} ${host}: ${name}`, () =>
+      withTestTiming(`core CL-${id} ${host}: ${name}`, async () => {
+        await check(host)
+        covered.add(id)
+      }))
 }
 afterAll(() => expect([...covered].sort((a, b) => a - b)).toEqual(ids))
 
@@ -231,20 +233,19 @@ async function concurrentOverwrite(
   await saved(w)
   return w
 }
-vector(
-  10,
-  'a second in-flight response overwrites a longer mark, including zero',
-  async (host) => {
-    for (const [hint, until] of [
-      ['17', 18000],
-      ['0', undefined],
-      [undefined, 61000],
-    ] as const) {
+for (const [hint, until] of [
+  ['17', 18000],
+  ['0', undefined],
+  [undefined, 61000],
+] as const)
+  vector(
+    10,
+    `a second in-flight response with retry-after ${hint} overwrites a longer mark`,
+    async (host) => {
       const w = await concurrentOverwrite(host, 429, 429, hint)
       expect((await w.blockers())[0]?.until).toBe(until)
-    }
-  },
-)
+    },
+  )
 vector(12, 'deadline equality admits the account', async (host) => {
   const w = await world(host)
   await markReply(w, 429, '17')
