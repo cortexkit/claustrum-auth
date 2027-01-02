@@ -35,7 +35,7 @@
   },
   "dependencies": {
     "@cortexkit/claustrum-client": "^0.29.1",
-    "@cortexkit/common-auth": "^0.85.1",
+    "@cortexkit/common-auth": "^0.85.2",
     "@cortexkit/private-files": "^0.2.2",
     "@cortexkit/subc-client": "^0.30.0"
   },
